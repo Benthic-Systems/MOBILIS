@@ -1050,7 +1050,7 @@ pub async fn export(state: &AppState, query: &Query, _req: Request<Body>) -> Res
         return Response::builder()
             .status(StatusCode::OK)
             .header("Content-Type", "text/csv; charset=utf-8")
-            .header("Content-Disposition", format!("attachment; filename=\"art-archive-items-{}.csv\"", stamp))
+            .header("Content-Disposition", format!("attachment; filename=\"mobilis-items-{}.csv\"", stamp))
             .header("Content-Length", csv.len())
             .header("Cache-Control", "no-store")
             .body(Body::from(csv.into_bytes()))
@@ -1059,7 +1059,7 @@ pub async fn export(state: &AppState, query: &Query, _req: Request<Body>) -> Res
     let payload = {
         let db = state.db.read().await;
         let value = json!({
-            "app": "art-archive",
+            "app": "mobilis",
             "version": 1,
             "exportedAt": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
             "items": db.items,
@@ -1071,7 +1071,7 @@ pub async fn export(state: &AppState, query: &Query, _req: Request<Body>) -> Res
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "application/octet-stream")
-        .header("Content-Disposition", format!("attachment; filename=\"art-archive-metadata-{}.json\"", stamp))
+        .header("Content-Disposition", format!("attachment; filename=\"mobilis-metadata-{}.json\"", stamp))
         .header("Content-Length", payload.len())
         .header("Cache-Control", "no-store")
         .body(Body::from(payload.into_bytes()))
