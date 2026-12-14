@@ -3,6 +3,8 @@ name = "mobilis"
 version = "1.0.0"
 edition = "2021"
 description = "MOBILIS - local, offline art archive (native desktop app and HTTP server)"
+license = "MIT"
+repository = "https://github.com/redivonaut/MOBILIS"
 
 [dependencies]
 axum = "0.8"

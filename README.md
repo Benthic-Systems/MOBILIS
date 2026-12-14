@@ -249,3 +249,7 @@ In **Settings** you can change:
 
 Default port is 8787. Override with the `PORT` environment variable
 (e.g. `set PORT=9000` before running `mobilis.exe --server`).
+
+## License
+
+MIT © 2026 redivonaut. See [LICENSE](LICENSE).
