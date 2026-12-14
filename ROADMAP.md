@@ -7,6 +7,10 @@
 
 ## Ranked for the next release
 
+> **Current priority:** #4, Archive health panel - the archive-folder vs.
+> catalog confusion in the installed app (2026-12-14) showed the gap in
+> practice. Next up unless the visual pass says otherwise.
+
 1. **Saved searches as pinned views** (M) - save the current query + sort as a
    named sidebar view ("Explicit favorites 2026") that recomputes itself.
    `effective_query()` already serializes every filter, so the string to persist
@@ -19,7 +23,7 @@
    (`deletedAt`) with Restore/Purge, and Settings can preview a rolling backup
    before restoring it. Files already stay on disk by default; this protects the
    catalog. Tombstones must travel in exports or old backups resurrect items.
-4. **Archive health panel** (M) - one read-only audit of both directions:
+4. **Archive health panel** (M) - **priority** - one read-only audit of both directions:
    broken/missing paths, orphan files in `archive/`, untagged items, tags with no
    wiki page, conflicting aliases, missing thumbs/fingerprints. Every row opens
    the filtered grid. Adopt / Quarantine / Ignore only; quarantine moves files
