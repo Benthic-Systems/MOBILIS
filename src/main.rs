@@ -1,4 +1,4 @@
-//! Art Archive Dashboard — Rust rewrite of the zero-dependency Node server.
+//! MOBILIS — local art archive (native desktop app and HTTP server).
 //!
 //! Startup mirrors `server.js` L2796-2810: load persisted state, detect ffmpeg,
 //! backfill image dimensions, print the banner, then serve on `$PORT`
@@ -6,6 +6,7 @@
 //! exits with code 1, matching the Node `.catch(...)`.
 
 mod danbooru;
+mod desktop_ui;
 mod http;
 mod jsutil;
 mod media;
@@ -23,10 +24,23 @@ mod store;
 mod wiki_core;
 mod wiki_images;
 
+#[cfg(test)]
+mod tests;
+
 use crate::state::AppState;
 
 #[tokio::main]
 async fn main() {
+    // `--desktop` (or `--gui`) opens the native egui window instead of the
+    // axum server. Everything else keeps the original server behavior.
+    if std::env::args().skip(1).any(|arg| matches!(arg.as_str(), "--desktop" | "--gui")) {
+        if let Err(e) = desktop_ui::run() {
+            eprintln!("Failed to start: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if let Err(e) = run().await {
         eprintln!("Failed to start: {}", e);
         std::process::exit(1);
@@ -63,7 +77,7 @@ async fn run() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     println!();
-    println!("  Art Archive Dashboard");
+    println!("  MOBILIS");
     println!("  Open:  http://localhost:{}", port);
     println!("  Files: {}", archive_root.display());
     println!("  Items: {}", items_count);

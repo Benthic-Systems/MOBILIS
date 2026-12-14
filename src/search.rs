@@ -332,19 +332,24 @@ fn tokenize_search(input: &str) -> Vec<SearchToken> {
             neg = true;
             i += 1;
         }
+        // Quotes group spaces anywhere in a token, not just at its start, so
+        // documented forms like `tag:"blue dress"` stay one `key:value` token.
+        // Quotes themselves are stripped, matching the Node tokenizer's
+        // handling of a leading quoted value.
         let mut value = String::new();
-        if i < text.len() && text[i] == '"' {
-            i += 1;
-            while i < text.len() && text[i] != '"' {
-                value.push(text[i]);
+        let mut quoted = false;
+        while i < text.len() {
+            let ch = text[i];
+            if ch == '"' {
+                quoted = !quoted;
                 i += 1;
+                continue;
             }
+            if !quoted && js_is_space(ch) {
+                break;
+            }
+            value.push(ch);
             i += 1;
-        } else {
-            while i < text.len() && !js_is_space(text[i]) {
-                value.push(text[i]);
-                i += 1;
-            }
         }
         // `value.indexOf(':')` with the `colon > 0` guard.
         match value.find(':') {

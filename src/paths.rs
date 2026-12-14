@@ -9,18 +9,36 @@ use serde_json::Value;
 use crate::jsutil::{js_slice, js_to_string};
 use crate::models::{Config, VIDEO_EXT};
 
-/// Project root: the directory holding the executable (start.bat places the
-/// exe at the project root), falling back to the working directory.
-/// Mirrors Node's `__dirname`.
+/// Project root: the directory holding the executable, falling back to the
+/// working directory. Mirrors Node's `__dirname`.
+///
+/// A freshly built binary lives in `target/release`, so walking straight from
+/// the exe directory would resolve `config.json` and `data/` to the wrong place
+/// (an empty archive). Walk up from the exe directory to the nearest ancestor
+/// that looks like the app root instead. `config.json` is generated locally and
+/// `public/` is tracked, so either one identifies a real install; a standalone
+/// exe dropped in a fresh folder still uses its own directory as the fallback.
 pub fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                return dir.to_path_buf();
+        let start = match std::env::current_exe() {
+            Ok(exe) => match exe.parent() {
+                Some(dir) => dir.to_path_buf(),
+                None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            },
+            Err(_) => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        };
+        let is_app_root = |dir: &Path| {
+            dir.join("config.json").is_file() || dir.join("public").is_dir()
+        };
+        let mut dir = Some(start.as_path());
+        while let Some(current) = dir {
+            if is_app_root(current) {
+                return current.to_path_buf();
             }
+            dir = current.parent();
         }
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        start
     })
 }
 

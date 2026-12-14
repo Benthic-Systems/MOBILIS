@@ -3,6 +3,9 @@ config.json
 data/
 archive/
 /target/
+/desktop/target/
+/mobilis.exe
+# Legacy binary from before the MOBILIS rename (left in place locally, ignored)
 /art-archive.exe
 
 # OS / editor junk

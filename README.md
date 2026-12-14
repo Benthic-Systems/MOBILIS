@@ -1,17 +1,48 @@
-# Art Archive
+# MOBILIS
 
-A private, local, tag-first dashboard for archiving fan art on your HDD. Inspired by
+A private, local, tag-first app for archiving fan art on your HDD. Inspired by
 Danbooru's metadata model, but single-user, offline, and with real folder organization.
 
 ## Run it
 
-- Build once with `cargo build --release`, then double-click **`start.bat`** — or
-  run **`art-archive.exe`** (in `target\release\`) and open <http://localhost:8787>
+Build once with `cargo build --release` (the binary is
+`target\release\mobilis.exe`), then start **one** of these modes:
 
-The server is a single self-contained binary: no runtime installs, no account.
+- **Native desktop app** — double-click **`start-desktop.bat`** to open the native
+  egui window; it launches `mobilis.exe --desktop`. **`--gui`** is an alias for the
+  same flag, so running `mobilis.exe --desktop` (or `--gui`) directly does the same.
+  No browser, no port and no server needed. See
+  [DOCUMENTATION/desktop-app.md](DOCUMENTATION/desktop-app.md) for what the window
+  contains and how its search and Save work.
+- **Browser dashboard** — double-click **`start.bat`** (starts the server and opens
+  the browser), or run **`mobilis.exe`** with no flags and open
+  <http://localhost:8787>. Server mode serves `public/` and listens on port 8787
+  unless `PORT` is set (see [Port](#port)).
+
+Both launchers look for `mobilis.exe` at the app root first, then
+`target\release\mobilis.exe`. The app reads `config.json` and `data/` next to the
+**exe itself**, so keep a copy of `mobilis.exe` at the app root (beside
+`config.json` and `data/`) to work on the real archive.
+
+Don't run both modes at the same time — they share the same data files
+(`config.json`, `data/archive.json` or `data/archive.db`, thumbnails, fingerprints
+and backups) and there is no cross-process lock, so the last save wins.
+
+Both modes are the same single self-contained binary: no runtime installs, no account.
 Everything stays on your machine — only the optional **Link** import and SauceNAO
 reverse-image search use the internet, and video thumbnails use **ffmpeg** if you
 have it installed.
+
+## Name
+
+**MOBILIS** is Latin *mobilis* ("movable, flexible, changeable"), from the Nautilus
+motto *Mobilis in Mobile* — "moving within the moving element" (Captain Nemo's
+*Twenty Thousand Leagues Under the Seas*): a catalog whose tags and folders can be
+rearranged while the originals stay put. The companion idea is **"no one"** —
+Latin *nemo* / Greek **Outis** ("Nobody"), Odysseus's name to Polyphemus — the
+privacy rationale for a local app with no account, no cloud tenant and no identity
+on a network. Hence the plain subtitle **"a local art archive"**: the name does not
+say what the app does, so the subtitle does.
 
 ## How it works
 
@@ -216,4 +247,4 @@ In **Settings** you can change:
 ## Port
 
 Default port is 8787. Override with the `PORT` environment variable
-(e.g. `set PORT=9000` before running `art-archive.exe`).
+(e.g. `set PORT=9000` before running `mobilis.exe`).

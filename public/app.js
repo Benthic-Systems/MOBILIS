@@ -1,4 +1,4 @@
-/* Art Archive — tag-first dashboard frontend */
+/* MOBILIS — tag-first dashboard frontend */
 
 const state = {
   items: [], config: {}, stats: {}, collections: [], wiki: [], wikiSearch: '',
@@ -1507,7 +1507,7 @@ function openFindSourceModal(item) {
     ${modalHead('Send to SauceNAO?')}
     <div class="modal-body">
       <p style="margin:0 0 10px;line-height:1.5;color:var(--text)">
-        Art Archive will ask <strong>saucenao.com</strong> — a third-party reverse-image service —
+        MOBILIS will ask <strong>saucenao.com</strong> — a third-party reverse-image service —
         where “${esc(item.title || item.filename)}” came from.</p>
       <div class="info-line"><span>File</span><span>${esc(item.filename)}</span></div>
       <div class="info-line"><span>Size</span><span>${formatSize(item.size)}${item.width && item.height ? ` · ${item.width}×${item.height}` : ''}</span></div>
