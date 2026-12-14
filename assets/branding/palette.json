@@ -1,0 +1,153 @@
+{
+  "_comment": "MOBILIS brand tokens, revision 2026-12-14: 'Abyss & bioluminescence'. The violet accent was a leftover from the original dashboard, not a deliberate identity choice; the palette is now built around deep water and a single glowing teal. Asset/documentation only; no code was edited. 'locked' means the value must not change without a deliberate design decision.",
+  "meta": {
+    "name": "MOBILIS",
+    "version": "2.0-proposal",
+    "primaryTheme": "abyss-dark",
+    "derivedFrom": "src/desktop_ui.rs palette constants and README tag hues (read 2026-12-14); user direction: underwater, dark-first"
+  },
+  "brand": {
+    "primary": {
+      "name": "Abyssal teal",
+      "hex": "#35d0c0",
+      "role": "wordmark spiral, porthole ring, selection, links, active controls",
+      "contrast": "9.99:1 on hull, 8.86:1 on panel"
+    },
+    "primaryFill": {
+      "name": "Deep teal fill",
+      "hex": "#0d7f76",
+      "role": "solid primary buttons with white text (4.87:1)",
+      "locked": false
+    },
+    "primaryInk": {
+      "name": "Bioluminescent ink",
+      "hex": "#9ff0e4",
+      "role": "accent text on dark surfaces (13.01:1 on panel)"
+    },
+    "secondary": {
+      "name": "Beacon gold",
+      "hex": "#ffc857",
+      "role": "stars, favorites, the fixed point in the mark; also the suggestive rating",
+      "note": "Shape carries meaning: gold star glyph = favorite/rating, gold pill labelled 'q' = suggestive."
+    },
+    "hull": {
+      "name": "Hull black",
+      "hex": "#071016",
+      "role": "base background and icon field"
+    }
+  },
+  "themes": {
+    "abyss-dark": {
+      "type": "dark",
+      "status": "recommended default",
+      "tokens": {
+        "app-bg": "#071016",
+        "sidebar-bg": "#0a161d",
+        "panel": "#0f1e26",
+        "panel-raised": "#152731",
+        "border": "#1f3540",
+        "text-primary": "#e6eef2",
+        "text-secondary": "#8fa4b0",
+        "text-tertiary": "#5f7684",
+        "accent": "#35d0c0",
+        "accent-fill": "#0d7f76",
+        "accent-ink": "#9ff0e4",
+        "accent-soft": "rgba(53,208,192,0.25)",
+        "gold": "#ffc857",
+        "star-off": "#33454f",
+        "danger": "#ff5c7a",
+        "safe": "#4ecb8f"
+      }
+    },
+    "pearl-light": {
+      "type": "light",
+      "status": "proposed secondary theme; not contrast-checked yet, not shipped",
+      "tokens": {
+        "app-bg": "#f4f7f6",
+        "sidebar-bg": "#e9f0ee",
+        "panel": "#ffffff",
+        "panel-raised": "#e2ecea",
+        "border": "#c9d8d4",
+        "text-primary": "#0a161d",
+        "text-secondary": "#3f565f",
+        "text-tertiary": "#5f7680",
+        "accent": "#0d7f76",
+        "accent-fill": "#0d7f76",
+        "accent-ink": "#0a5c55",
+        "accent-soft": "rgba(13,127,118,0.10)",
+        "gold": "#8a5a00",
+        "star-off": "#bccbc7",
+        "danger": "#b62647",
+        "safe": "#187953"
+      }
+    }
+  },
+  "semantic": {
+    "locked": true,
+    "note": "Tag hues are semantic, not decorative. Keep the dark values exactly as shipped; light variants are proposed and need a visual contrast check before use.",
+    "tags": {
+      "artist": {
+        "label": "Artist",
+        "hue": "pink",
+        "dark": "#f48fb1",
+        "light": "#b4386b",
+        "locked": true,
+        "contrastOnPanel": "7.63:1"
+      },
+      "copyright": {
+        "label": "Copyright / Series",
+        "hue": "purple",
+        "dark": "#ba9ce8",
+        "light": "#6d4fbe",
+        "locked": true,
+        "contrastOnPanel": "7.30:1"
+      },
+      "character": {
+        "label": "Character",
+        "hue": "green",
+        "dark": "#8bd08d",
+        "light": "#237d45",
+        "locked": true,
+        "contrastOnPanel": "9.32:1"
+      },
+      "general": {
+        "label": "General",
+        "hue": "blue",
+        "dark": "#7fb8ef",
+        "light": "#2c69a8",
+        "locked": true,
+        "contrastOnPanel": "8.11:1"
+      }
+    },
+    "contentRating": {
+      "safe": { "dark": "#4ecb8f", "light": "#187953", "shape": "pill, label 's'" },
+      "suggestive": { "dark": "#ffc857", "light": "#8a5a00", "shape": "pill, label 'q'" },
+      "explicit": { "dark": "#ff5c7a", "light": "#b62647", "shape": "pill, label 'e'" }
+    },
+    "favorites": {
+      "star-on": { "dark": "#ffc857", "light": "#c98a00", "shape": "filled star glyph" },
+      "star-off": { "dark": "#33454f", "light": "#bccbc7", "shape": "outline star glyph" }
+    }
+  },
+  "contrast": {
+    "method": "WCAG 2.1 relative luminance, computed 2026-12-14",
+    "dark": {
+      "text-on-app-bg": "16.33:1",
+      "text-on-panel": "14.49:1",
+      "secondary-text-on-panel": "6.57:1",
+      "tertiary-text-on-panel": "3.57:1 (large/bold or decorative only)",
+      "accent-on-app-bg": "9.99:1",
+      "accent-on-panel": "8.86:1",
+      "accent-ink-on-panel": "13.01:1",
+      "white-on-accent-fill": "4.87:1",
+      "dark-text-on-accent": "9.99:1",
+      "tag-artist-on-panel": "7.63:1",
+      "tag-copyright-on-panel": "7.30:1",
+      "tag-character-on-panel": "9.32:1",
+      "tag-general-on-panel": "8.11:1",
+      "gold-on-panel": "11.06:1",
+      "safe-on-panel": "8.32:1",
+      "danger-explicit-on-panel": "5.72:1"
+    }
+  }
+}
