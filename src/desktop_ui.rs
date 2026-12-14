@@ -503,6 +503,13 @@ struct DesktopApp {
     wiki_draft: Option<(String, crate::desktop_curation::WikiDraft)>,
     new_wiki_name: String,
     new_wiki_kind: String,
+    /// Files window (reorganize / bulk rename).
+    show_files: bool,
+    reorganize_confirm: bool,
+    rename_template: String,
+    rename_rows: Vec<crate::desktop_files::RenameRow>,
+    /// Destination path used by the backup / export / import actions.
+    backup_path: String,
     facets: Facets,
     /// Cached result of the last `filter_items` run.
     matches: Vec<Item>,
@@ -575,6 +582,11 @@ impl DesktopApp {
             wiki_draft: None,
             new_wiki_name: String::new(),
             new_wiki_kind: "general".to_string(),
+            show_files: false,
+            reorganize_confirm: false,
+            rename_template: String::new(),
+            rename_rows: Vec::new(),
+            backup_path: String::new(),
             facets: Facets::default(),
             matches: Vec::new(),
             match_key: String::new(),
@@ -937,17 +949,31 @@ impl DesktopApp {
                 return texture.clone();
             }
         }
+        let mut preview_error: Option<String> = None;
         let loaded = self
             .db
             .items
             .iter()
             .find(|item| item.id == id)
-            .filter(|item| !is_video(item))
             .and_then(|item| {
                 let root = paths::resolve_archive_root(&self.db.config);
                 let full = paths::from_stored_path(&root, &item.path).ok()?;
-                decode_preview(ctx, &full, &format!("preview/{id}"))
+                if is_video(item) {
+                    // Cached frame if present, otherwise one ffmpeg still.
+                    match crate::desktop_video::frame_for(&item.id, &full) {
+                        Ok(frame) => decode_image(ctx, &frame.path, &format!("preview/{id}")),
+                        Err(err) => {
+                            preview_error = Some(err);
+                            None
+                        }
+                    }
+                } else {
+                    decode_preview(ctx, &full, &format!("preview/{id}"))
+                }
             });
+        if let Some(err) = preview_error {
+            self.error = Some(err);
+        }
         self.preview = Some((id.to_string(), loaded.clone()));
         loaded
     }
@@ -1169,6 +1195,27 @@ impl DesktopApp {
                         ui.weak("Keys: / or Ctrl+F, Esc, arrows / J K");
                     });
                 });
+
+                // Autocomplete while the search box has focus.
+                let search_focused = ui
+                    .memory(|memory| memory.has_focus(egui::Id::new(SEARCH_FIELD)));
+                if search_focused && !self.query.trim().is_empty() {
+                    let suggestions =
+                        crate::desktop_suggest::suggest_search(&self.db, &self.query, 10);
+                    if !suggestions.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            for suggestion in suggestions {
+                                if ui.small_button(&suggestion.value).clicked() {
+                                    let mut parts: Vec<&str> =
+                                        self.query.split_whitespace().collect();
+                                    parts.pop();
+                                    parts.push(&suggestion.value);
+                                    self.query = format!("{} ", parts.join(" "));
+                                }
+                            }
+                        });
+                    }
+                }
 
                 ui.add_space(10.0);
 
@@ -1520,6 +1567,9 @@ impl DesktopApp {
                         if footer_link(ui, "Duplicates") {
                             self.duplicate_groups = duplicate_groups(&self.db);
                             self.show_duplicates = true;
+                        }
+                        if footer_link(ui, "Files") {
+                            self.show_files = true;
                         }
                         if footer_link(ui, "Settings") {
                             self.settings_draft = Some(SettingsDraft::from_config(&self.db.config));
@@ -2154,6 +2204,19 @@ impl DesktopApp {
             .selected_id
             .clone()
             .and_then(|id| self.preview_texture(ctx, &id));
+        // Suggestions are computed before `self.db` is borrowed for editing.
+        let tag_suggestions = {
+            let prefix = self.tags_edit.split(',').last().unwrap_or("").trim();
+            if prefix.is_empty() {
+                Vec::new()
+            } else {
+                let exclude: Vec<String> = parse_tags(&self.tags_edit)
+                    .iter()
+                    .map(|tag| tag.to_string())
+                    .collect();
+                crate::desktop_suggest::suggest(&self.db, prefix, &exclude, 6)
+            }
+        };
         egui::SidePanel::right("details_panel")
             .resizable(true)
             .default_width(340.0)
@@ -2207,9 +2270,11 @@ impl DesktopApp {
                             } else if is_video(item) {
                                 ui.add_space(4.0);
                                 ui.label(
-                                    RichText::new("Video preview is not available in the native window yet.")
-                                        .size(11.0)
-                                        .color(MUTED_2),
+                                    RichText::new(
+                                        "No video frame available (ffmpeg missing?) — use Open to play it.",
+                                    )
+                                    .size(11.0)
+                                    .color(MUTED_2),
                                 );
                             }
                             section_title(ui, "CONTENT RATING");
@@ -2229,6 +2294,32 @@ impl DesktopApp {
                                     .hint_text("tag, tag, character:name"),
                             );
                             tag_chips(ui, &self.tags_edit, &categories);
+                            if !tag_suggestions.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    for suggestion in &tag_suggestions {
+                                        let color = category_color(&suggestion.category);
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(&suggestion.value)
+                                                        .size(11.0)
+                                                        .color(color),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                        {
+                                            let mut parts: Vec<String> = parse_tags(&self.tags_edit)
+                                                .into_iter()
+                                                .map(str::to_string)
+                                                .collect();
+                                            parts.pop();
+                                            parts.push(suggestion.value.clone());
+                                            self.tags_edit = format!("{}, ", parts.join(", "));
+                                        }
+                                    }
+                                });
+                            }
                             section_title(ui, "NOTE");
                             ui.add(
                                 egui::TextEdit::multiline(&mut item.note)
@@ -2717,6 +2808,97 @@ impl DesktopApp {
                         });
                 });
                 field(ui, "SauceNAO API key", &mut draft.saucenao_api_key);
+                ui.separator();
+                ui.label(
+                    RichText::new("BACKUP, EXPORT & IMPORT")
+                        .size(10.5)
+                        .strong()
+                        .color(MUTED_2),
+                );
+                let backups = crate::desktop_backup::list_backups();
+                if backups.is_empty() {
+                    ui.weak("No automatic backups yet.");
+                } else {
+                    egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                        for backup in &backups {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&backup.name).size(11.0).color(MUTED),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{:.0} KB",
+                                                backup.size as f64 / 1024.0
+                                            ))
+                                            .size(10.0)
+                                            .color(MUTED_2),
+                                        );
+                                        if ui.small_button("Copy").clicked()
+                                            && !self.backup_path.trim().is_empty()
+                                        {
+                                            match crate::desktop_backup::save_backup_copy(
+                                                &backup.name,
+                                                Path::new(self.backup_path.trim()),
+                                            ) {
+                                                Ok(()) => {
+                                                    self.status = Some(format!(
+                                                        "Backup copied to {}",
+                                                        self.backup_path
+                                                    ))
+                                                }
+                                                Err(err) => self.error = Some(err),
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                    });
+                }
+                field(ui, "Destination file", &mut self.backup_path);
+                ui.horizontal(|ui| {
+                    if ui.button("Export JSON").clicked()
+                        && !self.backup_path.trim().is_empty()
+                    {
+                        match crate::desktop_backup::export_json(
+                            &self.db,
+                            Path::new(self.backup_path.trim()),
+                        ) {
+                            Ok(()) => self.status = Some("JSON exported".to_string()),
+                            Err(err) => self.error = Some(err),
+                        }
+                    }
+                    if ui.button("Export CSV").clicked()
+                        && !self.backup_path.trim().is_empty()
+                    {
+                        match crate::desktop_backup::export_csv(
+                            &self.db,
+                            Path::new(self.backup_path.trim()),
+                        ) {
+                            Ok(()) => self.status = Some("CSV exported".to_string()),
+                            Err(err) => self.error = Some(err),
+                        }
+                    }
+                    if ui.button("Import metadata").clicked()
+                        && !self.backup_path.trim().is_empty()
+                    {
+                        match crate::desktop_backup::import_metadata(
+                            &mut self.db,
+                            Path::new(self.backup_path.trim()),
+                        ) {
+                            Ok(total) => {
+                                self.save();
+                                self.db_revision += 1;
+                                self.status =
+                                    Some(format!("Metadata imported: {total} items"));
+                            }
+                            Err(err) => self.error = Some(err),
+                        }
+                    }
+                });
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui
@@ -3425,12 +3607,124 @@ impl DesktopApp {
         }
     }
 
+    /// Reorganize / bulk rename window backed by `desktop_files`.
+    fn files_window(&mut self, ctx: &egui::Context) {
+        if !self.show_files {
+            return;
+        }
+        let mut open = self.show_files;
+        egui::Window::new("Files")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("REORGANIZE")
+                        .size(10.5)
+                        .strong()
+                        .color(MUTED_2),
+                );
+                ui.label(
+                    RichText::new("Move every media file to the current folder template.")
+                        .size(12.0)
+                        .color(MUTED),
+                );
+                if self.reorganize_confirm {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Yes, move the files").color(Color32::WHITE),
+                                )
+                                .fill(DANGER),
+                            )
+                            .clicked()
+                        {
+                            let report = crate::desktop_files::reorganize(&mut self.db);
+                            let _ = crate::desktop_import::save_archive(&self.db);
+                            self.db_revision += 1;
+                            self.reorganize_confirm = false;
+                            self.status = Some(format!(
+                                "Reorganized: {} moved, {} unchanged, {} errors",
+                                report.moved,
+                                report.unchanged,
+                                report.errors.len()
+                            ));
+                            if let Some(err) = report.errors.first() {
+                                self.error = Some(err.clone());
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.reorganize_confirm = false;
+                        }
+                    });
+                } else if ui.button("Reorganize…").clicked() {
+                    self.reorganize_confirm = true;
+                }
+
+                ui.separator();
+                ui.label(
+                    RichText::new("BULK RENAME")
+                        .size(10.5)
+                        .strong()
+                        .color(MUTED_2),
+                );
+                field(ui, "Filename template", &mut self.rename_template);
+                ui.label(
+                    RichText::new(
+                        "Tokens: {fandom} {artist} {title} {tag} {name} {ext} {filename} {year} {date} {type} {contentRating}",
+                    )
+                    .size(10.0)
+                    .color(MUTED_2),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Preview").clicked() {
+                        self.rename_rows =
+                            crate::desktop_files::rename_preview(&self.db, &self.rename_template);
+                    }
+                    if ui.button("Apply").clicked() && !self.rename_rows.is_empty() {
+                        let report =
+                            crate::desktop_files::rename_apply(&mut self.db, &self.rename_rows);
+                        let _ = crate::desktop_import::save_archive(&self.db);
+                        self.db_revision += 1;
+                        self.rename_rows.clear();
+                        self.status = Some(format!(
+                            "Renamed: {} moved, {} unchanged, {} errors",
+                            report.moved,
+                            report.unchanged,
+                            report.errors.len()
+                        ));
+                        if let Some(err) = report.errors.first() {
+                            self.error = Some(err.clone());
+                        }
+                    }
+                });
+                if !self.rename_rows.is_empty() {
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for row in &self.rename_rows {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&row.old_name).size(11.0).color(MUTED));
+                                ui.label(RichText::new("→").size(11.0).color(MUTED_2));
+                                ui.label(RichText::new(&row.new_name).size(11.0).color(ACCENT));
+                                if let Some(error) = &row.error {
+                                    ui.colored_label(DANGER, error);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+        self.show_files = open;
+    }
+
     fn windows(&mut self, ctx: &egui::Context) {
         self.settings_window(ctx);
         self.import_window(ctx);
         self.link_window(ctx);
         self.url_window(ctx);
         self.sauce_window(ctx);
+        self.files_window(ctx);
 
         if self.show_duplicates {
             let mut open = self.show_duplicates;

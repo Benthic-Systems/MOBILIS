@@ -223,7 +223,6 @@ resolution, media downloads and SauceNAO) runs on main's Tokio runtime from a
 background channel, so the window never blocks. The following browser/server
 features are **not yet** in the native GUI:
 
-- [ ] **Video playback** — video items show a placeholder; only images preview
+- [ ] **Video playback** — video items show a still frame (ffmpeg) or a placeholder; motion/audio playback opens in the OS player
 - [ ] **Danbooru API** — the read-only `/danbooru/v1/posts.json` HTTP API exists
       only in server mode; desktop mode opens no port
-- [ ] **UI polish** — autocomplete/typeahead, tag suggestions in editors
