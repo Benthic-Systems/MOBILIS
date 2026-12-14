@@ -69,6 +69,15 @@ fn rating_color(rating: &str) -> Color32 {
     }
 }
 
+/// "1 file" / "3 files".
+fn count_label(n: usize, singular: &str) -> String {
+    if n == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{n} {singular}s")
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Theme                                                               */
 /* ------------------------------------------------------------------ */
@@ -805,7 +814,7 @@ impl DesktopApp {
         dialog.files.sort();
         dialog.files.dedup();
         let count = dialog.files.len();
-        self.status = Some(format!("{count} file(s) ready to import"));
+        self.status = Some(format!("{} ready to import", count_label(count, "file")));
     }
 
     /// Re-read config + archive from disk, keeping the current view settings.
@@ -2097,8 +2106,13 @@ impl DesktopApp {
         if matches.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.heading("Nothing matches this view.");
-                ui.weak("Clear the filters or try a different search.");
+                if self.db.items.is_empty() {
+                    ui.heading("Your archive is empty.");
+                    ui.weak("Use Add media in the top bar to import images, videos or a folder.");
+                } else {
+                    ui.heading("Nothing matches this view.");
+                    ui.weak("Clear the filters or try a different search.");
+                }
             });
             return;
         }
@@ -2124,7 +2138,13 @@ impl DesktopApp {
         if matches.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.heading("Nothing matches this view.");
+                if self.db.items.is_empty() {
+                    ui.heading("Your archive is empty.");
+                    ui.weak("Use Add media in the top bar to import images, videos or a folder.");
+                } else {
+                    ui.heading("Nothing matches this view.");
+                    ui.weak("Clear the filters or try a different search.");
+                }
             });
             return;
         }
@@ -2705,7 +2725,7 @@ impl DesktopApp {
                         dialog.files.sort();
                         dialog.files.dedup();
                     }
-                    ui.weak(format!("{} file(s) queued", dialog.files.len()));
+                    ui.weak(format!("{} queued", count_label(dialog.files.len(), "file")));
                 });
                 if !dialog.files.is_empty() {
                     ui.add_space(4.0);
@@ -2803,8 +2823,8 @@ impl DesktopApp {
             }
             Err(err) => {
                 self.error = Some(format!(
-                    "Imported {} file(s) but could not save the archive: {err}",
-                    report.imported
+                    "Imported {} but could not save the archive: {err}",
+                    count_label(report.imported, "file")
                 ));
             }
         }
@@ -3183,6 +3203,12 @@ impl DesktopApp {
                                         } else {
                                             "Restore"
                                         };
+                                        if confirming {
+                                            ui.colored_label(
+                                                GOLD,
+                                                "Restore replaces the current catalog. Media files are not touched.",
+                                            );
+                                        }
                                         if ui.small_button(label).clicked() {
                                             if confirming {
                                                 restore_now = Some(backup.name.clone());
@@ -3457,7 +3483,7 @@ impl DesktopApp {
             return;
         }
         self.phash_pending = jobs.len();
-        self.status = Some(format!("Fingerprinting {} image(s)…", jobs.len()));
+        self.status = Some(format!("Fingerprinting {}…", count_label(jobs.len(), "image")));
         let tx = self.jobs_tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -3590,7 +3616,7 @@ impl DesktopApp {
                         ui.label("Resolving…");
                     }
                     if !dialog.errors.is_empty() {
-                        ui.colored_label(DANGER, format!("{} error(s)", dialog.errors.len()));
+                        ui.colored_label(DANGER, count_label(dialog.errors.len(), "error"));
                     }
                 });
                 if let Some(info) = &dialog.info {
@@ -3692,7 +3718,7 @@ impl DesktopApp {
                         }
                         if dialog.importing {
                             ui.spinner();
-                            ui.label(format!("Downloading {} file(s)…", dialog.pending));
+                            ui.label(format!("Downloading {}…", count_label(dialog.pending, "file")));
                         }
                         if ui.button("Clear errors").clicked() {
                             dialog.errors.clear();
