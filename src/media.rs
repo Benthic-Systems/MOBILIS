@@ -313,6 +313,26 @@ fn compute_phash(src: &Path) -> Option<String> {
     Some(format!("{:016x}", value))
 }
 
+/// Items that are missing a fingerprint, as (item id, absolute source path).
+/// Used by the native window's "Fingerprint missing images" action.
+pub(crate) fn phash_jobs(db: &Db) -> Vec<(String, PathBuf)> {
+    let root = resolve_archive_root(&db.config);
+    db.items
+        .iter()
+        .filter(|item| item.phash.is_none() && phash_supported(item))
+        .filter_map(|item| {
+            from_stored_path(&root, &item.path)
+                .ok()
+                .map(|path| (item.id.clone(), path))
+        })
+        .collect()
+}
+
+/// Synchronous fingerprint for one file (the server batches this on Tokio).
+pub(crate) fn compute_phash_for(src: &Path) -> Option<String> {
+    compute_phash(src)
+}
+
 /// Runs compute_phash for every job concurrently (spawn_blocking) and returns
 /// results aligned with `jobs` — the native stand-in for spawnPhashBatch's
 /// parallel PowerShell batch plus per-file result collection.

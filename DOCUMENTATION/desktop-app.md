@@ -52,7 +52,7 @@ list), and a right-hand details panel.
 | Top bar, toolbar line | Page title (`All media`, `Favorites`, `Images`, `Videos`, `Wiki · name`, or the collection name), `N items`, and on the right: star filter, content-rating filter, sort combo and the grid/list toggle. |
 | Active filters | Removable chips for every sidebar/quick filter (series, artist, collection, wiki, tag, favorite, rating, content, type, stars), like the browser's `.active-filters`. |
 | Center | Scrollable card grid (190-point cards: thumbnail, favorite/video/rating badges, title, artist • series, up to three mini tags, stars, quick-favorite) or a compact list view. Empty results show a centered empty state. |
-| Right details panel | Selected item's title and file line; content-rating pills; clickable 5-star rating + numeric field; Favorite checkbox; Title/Artist/Fandom fields; comma-separated tag editor with live colored category chips; Note; Source URL/Handle/Author/Text/Path; the stored file path; the item id; **📂 Show in folder** and a primary **Save** button. The **×** in the header closes it. |
+| Right details panel | Selected item's full-size image preview (videos show a note), title and file line; content-rating pills; clickable 5-star rating + numeric field; Favorite checkbox; Title/Artist/Fandom fields; comma-separated tag editor with live colored category chips; Note; Source URL/Handle/Author/Text/Path; the stored file path; the item id; **Show in folder**, **Open** (default app) and a primary **Save** button. The **×** in the header closes it. |
 | Windows | **Add media** (drag & drop, folder scan, metadata defaults), **Settings** (editable archive root/template/defaults/duplicate handling/backend/SauceNAO key), **Duplicates** (exact and near groups from `media::find_duplicate_groups`; click a name to select it). |
 
 ## Search: how it maps to the real `search::filter_items`
@@ -225,8 +225,6 @@ GUI:
 
 - [ ] **URL imports** — downloader-based imports (`gallery-dl` / `yt-dlp`)
 - [ ] **Video playback** — video items show a placeholder; only images preview
-- [ ] **Duplicates scanning** — the report is shown, but "Fingerprint missing
-      images" is not wired up
 - [ ] **SauceNAO** — "Find source" reverse-image search
 - [ ] **Danbooru API** — the read-only `/danbooru/v1/posts.json` HTTP API exists
       only in server mode; desktop mode opens no port

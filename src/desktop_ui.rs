@@ -342,6 +342,10 @@ enum JobResult {
         url: String,
         result: Result<(Vec<u8>, String), String>,
     },
+    Phash {
+        id: String,
+        phash: Option<String>,
+    },
 }
 
 /// State of the native Link import window.
@@ -427,6 +431,8 @@ struct DesktopApp {
     runtime: Option<tokio::runtime::Handle>,
     jobs_tx: std::sync::mpsc::Sender<JobResult>,
     jobs_rx: std::sync::mpsc::Receiver<JobResult>,
+    /// Fingerprint jobs still running in the background thread.
+    phash_pending: usize,
     /// Bulk selection mode and its controls.
     select_mode: bool,
     selected_ids: HashSet<String>,
@@ -498,6 +504,7 @@ impl DesktopApp {
             runtime,
             jobs_tx,
             jobs_rx,
+            phash_pending: 0,
             select_mode: false,
             selected_ids: HashSet::new(),
             bulk_tags: String::new(),
@@ -947,6 +954,30 @@ impl DesktopApp {
                 self.status = Some(format!("Revealed {}", full.display()));
             }
             Err(err) => self.error = Some(format!("Could not show in folder: {err}")),
+        }
+    }
+
+    /// Open the stored file with the OS default application (video playback,
+    /// external viewer, etc.).
+    fn open_file(&mut self, stored: &str) {
+        let root = paths::resolve_archive_root(&self.db.config);
+        let full = match paths::from_stored_path(&root, stored) {
+            Ok(full) => full,
+            Err(err) => {
+                self.error = Some(format!("Could not resolve stored path: {err}"));
+                return;
+            }
+        };
+        if !full.exists() {
+            self.error = Some(format!("File missing: {}", full.display()));
+            return;
+        }
+        match open_with_default_app(&full) {
+            Ok(()) => {
+                self.error = None;
+                self.status = Some(format!("Opened {}", full.display()));
+            }
+            Err(err) => self.error = Some(format!("Could not open file: {err}")),
         }
     }
 
@@ -2076,6 +2107,7 @@ impl DesktopApp {
                     let selected_id = self.selected_id.clone();
                     let mut save_clicked = false;
                     let mut reveal_path = None;
+                    let mut open_path = None;
                     if let Some(id) = selected_id {
                         if let Some(item) = self.db.items.iter_mut().find(|item| item.id == id) {
                             ui.label(
@@ -2160,6 +2192,9 @@ impl DesktopApp {
                                 if ui.button("Show in folder").clicked() {
                                     reveal_path = Some(item.path.clone());
                                 }
+                                if ui.button("Open").clicked() {
+                                    open_path = Some(item.path.clone());
+                                }
                                 if ui
                                     .add(
                                         egui::Button::new(
@@ -2187,6 +2222,9 @@ impl DesktopApp {
                     }
                     if let Some(path) = reveal_path {
                         self.reveal(&path);
+                    }
+                    if let Some(path) = open_path {
+                        self.open_file(&path);
                     }
                 });
             });
@@ -2678,11 +2716,43 @@ impl DesktopApp {
                         }
                     }
                 }
+                JobResult::Phash { id, phash } => {
+                    if let Some(item) = self.db.items.iter_mut().find(|item| item.id == id) {
+                        item.phash = phash;
+                    }
+                    self.phash_pending = self.phash_pending.saturating_sub(1);
+                    if self.phash_pending == 0 {
+                        self.save();
+                        self.db_revision += 1;
+                        self.status = Some("Fingerprint scan finished".to_string());
+                    }
+                }
             }
         }
         if finish_import {
             self.finish_link_import();
         }
+    }
+
+    /// Compute dHash fingerprints for every item missing one, on a plain OS
+    /// thread (image decoding is CPU/IO work; results come back via jobs_rx).
+    fn start_phash_scan(&mut self, ctx: &egui::Context) {
+        let jobs = crate::media::phash_jobs(&self.db);
+        if jobs.is_empty() {
+            self.status = Some("No missing fingerprints".to_string());
+            return;
+        }
+        self.phash_pending = jobs.len();
+        self.status = Some(format!("Fingerprinting {} image(s)…", jobs.len()));
+        let tx = self.jobs_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for (id, path) in jobs {
+                let phash = crate::media::compute_phash_for(&path);
+                let _ = tx.send(JobResult::Phash { id, phash });
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Resolve a post on the tokio runtime that main() already owns. The GUI
@@ -2955,13 +3025,25 @@ impl DesktopApp {
         if self.show_duplicates {
             let mut open = self.show_duplicates;
             let groups = self.duplicate_groups.clone();
+            let phash_pending = self.phash_pending;
             let mut clicked_id: Option<String> = None;
+            let mut scan_clicked = false;
             egui::Window::new("Duplicates")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(520.0)
                 .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Fingerprint missing images").clicked() {
+                            scan_clicked = true;
+                        }
+                        if phash_pending > 0 {
+                            ui.spinner();
+                            ui.label(format!("{phash_pending} left"));
+                        }
+                    });
+                    ui.separator();
                     if groups.is_empty() {
                         ui.label("No exact or near duplicates found.");
                     }
@@ -2994,6 +3076,9 @@ impl DesktopApp {
             self.show_duplicates = open;
             if let Some(id) = clicked_id {
                 self.select(&id);
+            }
+            if scan_clicked {
+                self.start_phash_scan(ctx);
             }
         }
     }
@@ -3515,6 +3600,21 @@ fn reveal_in_explorer(full: &Path) -> Result<(), String> {
 #[cfg(not(target_os = "windows"))]
 fn reveal_in_explorer(_full: &Path) -> Result<(), String> {
     Err("Show in folder is only supported on Windows".to_string())
+}
+
+/// `cmd /C start "" "<path>"` opens the file with its default application.
+#[cfg(target_os = "windows")]
+fn open_with_default_app(full: &Path) -> Result<(), String> {
+    std::process::Command::new("cmd")
+        .args(["/C", "start", "", &full.to_string_lossy()])
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_with_default_app(_full: &Path) -> Result<(), String> {
+    Err("Open is only supported on Windows".to_string())
 }
 
 /// URLSearchParams-style encoding for a single query value.
