@@ -9,7 +9,7 @@ if not exist "%EXE%" (
   pause
   exit /b 1
 )
-start "MOBILIS Server" /MIN cmd /c "%EXE%"
+start "MOBILIS Server" /MIN cmd /c "%EXE%" --server
 timeout /t 2 /nobreak >nul
 start "" http://localhost:8787
 echo MOBILIS is running at http://localhost:8787

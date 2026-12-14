@@ -31,9 +31,17 @@ use crate::state::AppState;
 
 #[tokio::main]
 async fn main() {
-    // `--desktop` (or `--gui`) opens the native egui window instead of the
-    // axum server. Everything else keeps the original server behavior.
-    if std::env::args().skip(1).any(|arg| matches!(arg.as_str(), "--desktop" | "--gui")) {
+    // The native egui window is the default: double-clicking the exe opens it.
+    // `--server` keeps the original axum server behavior (start.bat passes it),
+    // and `--desktop` / `--gui` are still accepted as explicit no-ops.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let server = args.iter().any(|arg| arg == "--server");
+    if !server {
+        // A double-click opens a console alongside the window; hide it. An
+        // explicit flag means the user launched from a terminal, so keep it.
+        if args.is_empty() {
+            hide_console();
+        }
         if let Err(e) = desktop_ui::run() {
             eprintln!("Failed to start: {}", e);
             std::process::exit(1);
@@ -46,6 +54,28 @@ async fn main() {
         std::process::exit(1);
     }
 }
+
+/// Hide the console window that Windows creates for a double-clicked exe.
+/// Plain FFI to user32/kernel32, so no extra crate is needed.
+#[cfg(target_os = "windows")]
+fn hide_console() {
+    extern "system" {
+        fn GetConsoleWindow() -> isize;
+        fn ShowWindow(hwnd: isize, command: i32) -> i32;
+    }
+    const SW_HIDE: i32 = 0;
+    // SAFETY: both calls are plain Win32 window operations on the current
+    // process's own console; a null handle (no console) is checked first.
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if hwnd != 0 {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hide_console() {}
 
 /// Node: `const PORT = Number(process.env.PORT || 8787);` (server.js L31).
 /// An empty or unset `PORT` falls back to 8787; an unparseable value does too.

@@ -10,14 +10,16 @@ For the browser/server mode, the full feature docs and search syntax are in
 `README.md`; the HTTP route table is in
 [rust-backend-api.md](rust-backend-api.md).
 
-## Launching and the `--desktop` flag
+## Launching
 
-- Double-click **`start-desktop.bat`** (the native-GUI launcher). It runs
-  `mobilis.exe --desktop`.
-- Or run **`mobilis.exe --desktop`** / **`mobilis.exe --gui`** directly; `--gui` is
-  an alias for the same flag. Build once with `cargo build --release`
+- Double-click **`mobilis.exe`** (or run **`start-desktop.bat`**) and the native
+  window opens. The console Windows attaches to a double-clicked exe is hidden
+  automatically.
+- `--desktop` / `--gui` are still accepted for compatibility, but they are no
+  longer needed. Build once with `cargo build --release`
   (`target\release\mobilis.exe`); `eframe`/`egui` are already in `Cargo.toml`.
-- `src/main.rs` checks `std::env::args().skip(1).any(|arg| matches!(arg.as_str(), "--desktop" | "--gui"))`
+- Server mode is now explicit: **`mobilis.exe --server`** (what `start.bat`
+  passes) keeps the axum/browser behavior. `src/main.rs` checks for `--server`
   **before** calling `run()`, so desktop mode never starts axum, never binds a
   port, ignores `PORT`, prints no server banner, and does **not** run the ffmpeg
   detection or `store::backfill_dimensions` that server startup does. `public/`

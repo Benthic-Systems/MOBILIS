@@ -8,14 +8,14 @@ Danbooru's metadata model, but single-user, offline, and with real folder organi
 Build once with `cargo build --release` (the binary is
 `target\release\mobilis.exe`), then start **one** of these modes:
 
-- **Native desktop app** — double-click **`start-desktop.bat`** to open the native
-  egui window; it launches `mobilis.exe --desktop`. **`--gui`** is an alias for the
-  same flag, so running `mobilis.exe --desktop` (or `--gui`) directly does the same.
-  No browser, no port and no server needed. See
+- **Native desktop app** — just double-click **`mobilis.exe`** (or
+  **`start-desktop.bat`**) to open the native egui window. No browser, no port and
+  no server needed; `--desktop` / `--gui` are still accepted but no longer
+  required. See
   [DOCUMENTATION/desktop-app.md](DOCUMENTATION/desktop-app.md) for what the window
   contains and how its search and Save work.
 - **Browser dashboard** — double-click **`start.bat`** (starts the server and opens
-  the browser), or run **`mobilis.exe`** with no flags and open
+  the browser), or run **`mobilis.exe --server`** and open
   <http://localhost:8787>. Server mode serves `public/` and listens on port 8787
   unless `PORT` is set (see [Port](#port)).
 
