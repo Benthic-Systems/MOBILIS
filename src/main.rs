@@ -11,6 +11,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod danbooru;
+mod desktop_bulk;
+mod desktop_curation;
+mod desktop_import;
+mod desktop_settings;
 mod desktop_ui;
 mod http;
 mod jsutil;

@@ -15,12 +15,15 @@
 //! large archive does not re-run the search pipeline on every frame.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use egui::{pos2, vec2, Color32, Rect, RichText, Vec2};
 use serde_json::Value;
 
+use crate::desktop_bulk::{apply_bulk, parse_tag_list, BulkAction};
+use crate::desktop_import::{import_files, scan_folder, ImportMeta};
+use crate::desktop_settings::{self, SettingsDraft};
 use crate::models::{Collection, Item, CONTENT_RATINGS};
 use crate::router::Query;
 use crate::search::{category_context, filter_items, tag_category};
@@ -305,6 +308,33 @@ struct DupGroup {
     items: Vec<(String, String)>,
 }
 
+/// State of the native "Add media" window.
+struct ImportDialogState {
+    folder: String,
+    recursive: bool,
+    files: Vec<PathBuf>,
+    fandom: String,
+    artist: String,
+    tags: String,
+    content_rating: String,
+    note: String,
+}
+
+impl ImportDialogState {
+    fn new(default_rating: &str) -> Self {
+        Self {
+            folder: String::new(),
+            recursive: true,
+            files: Vec::new(),
+            fandom: String::new(),
+            artist: String::new(),
+            tags: String::new(),
+            content_rating: default_rating.to_string(),
+            note: String::new(),
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* App                                                                 */
 /* ------------------------------------------------------------------ */
@@ -340,6 +370,25 @@ struct DesktopApp {
     textures: HashMap<String, Option<egui::TextureHandle>>,
     /// Lazily decoded cached wiki images, keyed by wiki entry id.
     wiki_textures: HashMap<String, Option<egui::TextureHandle>>,
+    /// Single-entry cache for the selected item's full-size preview.
+    preview: Option<(String, Option<egui::TextureHandle>)>,
+    /// Add-media dialog state; `Some` while the window is open.
+    import_dialog: Option<ImportDialogState>,
+    /// Bulk selection mode and its controls.
+    select_mode: bool,
+    selected_ids: HashSet<String>,
+    bulk_tags: String,
+    bulk_content: String,
+    bulk_stars: f64,
+    bulk_collection: Option<String>,
+    bulk_confirm_delete: bool,
+    /// Collection editor state.
+    new_collection_name: String,
+    collection_rename: String,
+    /// Wiki editor state: the entry id plus the draft being edited.
+    wiki_draft: Option<(String, crate::desktop_curation::WikiDraft)>,
+    new_wiki_name: String,
+    new_wiki_kind: String,
     facets: Facets,
     /// Cached result of the last `filter_items` run.
     matches: Vec<Item>,
@@ -349,6 +398,7 @@ struct DesktopApp {
     db_revision: u64,
     facets_revision: u64,
     show_settings: bool,
+    settings_draft: Option<SettingsDraft>,
     show_duplicates: bool,
     duplicate_groups: Vec<DupGroup>,
     error: Option<String>,
@@ -388,12 +438,27 @@ impl DesktopApp {
             tags_edit: String::new(),
             textures: HashMap::new(),
             wiki_textures: HashMap::new(),
+            preview: None,
+            import_dialog: None,
+            select_mode: false,
+            selected_ids: HashSet::new(),
+            bulk_tags: String::new(),
+            bulk_content: String::new(),
+            bulk_stars: 0.0,
+            bulk_collection: None,
+            bulk_confirm_delete: false,
+            new_collection_name: String::new(),
+            collection_rename: String::new(),
+            wiki_draft: None,
+            new_wiki_name: String::new(),
+            new_wiki_kind: "general".to_string(),
             facets: Facets::default(),
             matches: Vec::new(),
             match_key: String::new(),
             db_revision: 1,
             facets_revision: 0,
             show_settings: false,
+            settings_draft: None,
             show_duplicates: false,
             duplicate_groups: Vec::new(),
             error,
@@ -487,6 +552,37 @@ impl DesktopApp {
             items.retain(|item| ids.contains(&item.id));
         }
         items
+    }
+
+    /// Files dropped from Explorer become import candidates; dropping a folder
+    /// scans it recursively. Opens the Add media window when needed.
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        let default_rating = self.db.config.defaultContentRating.clone();
+        let dialog = self
+            .import_dialog
+            .get_or_insert_with(|| ImportDialogState::new(&default_rating));
+        for path in dropped {
+            if path.is_dir() {
+                dialog.files.extend(scan_folder(&path, true));
+            } else {
+                dialog.files.push(path);
+            }
+        }
+        dialog.files.sort();
+        dialog.files.dedup();
+        let count = dialog.files.len();
+        self.status = Some(format!("{count} file(s) ready to import"));
     }
 
     /// Re-read config + archive from disk, keeping the current view settings.
@@ -618,6 +714,12 @@ impl DesktopApp {
         self.view = View::Media;
         self.wiki_entry = None;
         self.related_ids = None;
+        self.collection_rename = self
+            .collection
+            .as_ref()
+            .and_then(|id| self.db.collections.iter().find(|c| &c.id == id))
+            .map(collection_name)
+            .unwrap_or_default();
         self.status = Some(match &self.collection {
             Some(id) => format!("Filtering by collection {id}"),
             None => "Cleared collection filter".to_string(),
@@ -701,6 +803,29 @@ impl DesktopApp {
             .and_then(wiki_core::wiki_image_file)
             .and_then(|path| decode_image(ctx, &path, &format!("wiki/{id}")));
         self.wiki_textures.insert(id.to_string(), loaded.clone());
+        loaded
+    }
+
+    /// Decode the selected item's full-size media once and cache it (single
+    /// entry, so browsing does not accumulate giant textures).
+    fn preview_texture(&mut self, ctx: &egui::Context, id: &str) -> Option<egui::TextureHandle> {
+        if let Some((cached, texture)) = &self.preview {
+            if cached == id {
+                return texture.clone();
+            }
+        }
+        let loaded = self
+            .db
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .filter(|item| !is_video(item))
+            .and_then(|item| {
+                let root = paths::resolve_archive_root(&self.db.config);
+                let full = paths::from_stored_path(&root, &item.path).ok()?;
+                decode_preview(ctx, &full, &format!("preview/{id}"))
+            });
+        self.preview = Some((id.to_string(), loaded.clone()));
         loaded
     }
 
@@ -828,6 +953,7 @@ impl DesktopApp {
 
     fn ui(&mut self, ctx: &egui::Context) {
         self.sync();
+        self.handle_dropped_files(ctx);
 
         let typing = ctx.memory(|mem| mem.focused().is_some());
         self.handle_shortcuts(ctx, typing);
@@ -857,6 +983,20 @@ impl DesktopApp {
                         self.query.clear();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("+ Add media").strong().color(Color32::WHITE),
+                                )
+                                .fill(ACCENT),
+                            )
+                            .clicked()
+                        {
+                            let default_rating = self.db.config.defaultContentRating.clone();
+                            if self.import_dialog.is_none() {
+                                self.import_dialog = Some(ImportDialogState::new(&default_rating));
+                            }
+                        }
                         if ui.button("Rescan").clicked() {
                             self.rescan();
                         }
@@ -918,6 +1058,12 @@ impl DesktopApp {
                                     ui.selectable_value(&mut self.star_filter, value, label);
                                 }
                             });
+                        if ui.selectable_label(self.select_mode, "Select").clicked() {
+                            self.select_mode = !self.select_mode;
+                            if !self.select_mode {
+                                self.selected_ids.clear();
+                            }
+                        }
                     });
                 });
 
@@ -1059,6 +1205,31 @@ impl DesktopApp {
                         } else {
                         ui.add_space(18.0);
                         section_head(ui, "COLLECTIONS", None);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_collection_name)
+                                    .desired_width(150.0)
+                                    .hint_text("new collection"),
+                            );
+                            if ui.small_button("+").clicked() {
+                                let name = self.new_collection_name.trim().to_string();
+                                if !name.is_empty() {
+                                    match crate::desktop_curation::create_collection(
+                                        &mut self.db,
+                                        &name,
+                                    ) {
+                                        Ok(_) => {
+                                            self.new_collection_name.clear();
+                                            self.save();
+                                            self.db_revision += 1;
+                                            self.status =
+                                                Some("Collection created".to_string());
+                                        }
+                                        Err(err) => self.error = Some(err),
+                                    }
+                                }
+                            }
+                        });
                         if collections.is_empty() {
                             empty_hint(ui, "No collections yet");
                         }
@@ -1067,6 +1238,44 @@ impl DesktopApp {
                             if filter_row(ui, active, GOLD, &row.name, row.total) {
                                 self.toggle_collection(&row.id);
                             }
+                        }
+                        if let Some(id) = self.collection.clone() {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.collection_rename)
+                                        .desired_width(120.0),
+                                );
+                                if ui.small_button("Rename").clicked() {
+                                    match crate::desktop_curation::rename_collection(
+                                        &mut self.db,
+                                        &id,
+                                        &self.collection_rename,
+                                    ) {
+                                        Ok(()) => {
+                                            self.save();
+                                            self.db_revision += 1;
+                                            self.status =
+                                                Some("Collection renamed".to_string());
+                                        }
+                                        Err(err) => self.error = Some(err),
+                                    }
+                                }
+                                if ui.small_button("Delete").clicked() {
+                                    match crate::desktop_curation::delete_collection(
+                                        &mut self.db,
+                                        &id,
+                                    ) {
+                                        Ok(()) => {
+                                            self.collection = None;
+                                            self.save();
+                                            self.db_revision += 1;
+                                            self.status =
+                                                Some("Collection deleted".to_string());
+                                        }
+                                        Err(err) => self.error = Some(err),
+                                    }
+                                }
+                            });
                         }
 
                         ui.add_space(18.0);
@@ -1130,6 +1339,7 @@ impl DesktopApp {
                             self.show_duplicates = true;
                         }
                         if footer_link(ui, "Settings") {
+                            self.settings_draft = Some(SettingsDraft::from_config(&self.db.config));
                             self.show_settings = true;
                         }
                         ui.add_space(4.0);
@@ -1175,6 +1385,38 @@ impl DesktopApp {
 
         ui.add_space(14.0);
         section_head(ui, &format!("WIKI ENTRIES ({})", rows.len()), None);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_wiki_name)
+                    .desired_width(120.0)
+                    .hint_text("new entry"),
+            );
+            egui::ComboBox::from_id_salt("new_wiki_kind")
+                .selected_text(self.new_wiki_kind.clone())
+                .show_ui(ui, |ui| {
+                    for option in crate::models::WIKI_TYPES {
+                        ui.selectable_value(&mut self.new_wiki_kind, option.to_string(), option);
+                    }
+                });
+            if ui.small_button("+").clicked() && !self.new_wiki_name.trim().is_empty() {
+                let draft = crate::desktop_curation::WikiDraft {
+                    name: self.new_wiki_name.trim().to_string(),
+                    kind: self.new_wiki_kind.clone(),
+                    aliases: Vec::new(),
+                    notes: String::new(),
+                };
+                match crate::desktop_curation::create_wiki_entry(&mut self.db, &draft) {
+                    Ok(new_id) => {
+                        let _ = crate::desktop_import::save_archive(&self.db);
+                        self.new_wiki_name.clear();
+                        self.db_revision += 1;
+                        self.select_wiki(&new_id);
+                        self.status = Some("Wiki entry created".to_string());
+                    }
+                    Err(err) => self.error = Some(err),
+                }
+            }
+        });
         if ui.button("Clear wiki filter").clicked() {
             self.wiki_entry = None;
             self.related_ids = None;
@@ -1257,6 +1499,95 @@ impl DesktopApp {
                 ui.label(RichText::new("No cached wiki image.").size(11.0).color(MUTED_2));
             }
         }
+
+        // --- editor: same fields the browser wiki page edits -------------
+        if self.wiki_draft.as_ref().map(|(draft_id, _)| draft_id.as_str())
+            != Some(id.as_str())
+        {
+            self.wiki_draft = Some((
+                id.clone(),
+                crate::desktop_curation::WikiDraft {
+                    name: entry.name.clone(),
+                    kind: entry.r#type.clone(),
+                    aliases: entry.aliases.clone(),
+                    notes: entry.notes.clone(),
+                },
+            ));
+        }
+        ui.separator();
+        let mut save_entry = false;
+        let mut delete_entry = false;
+        if let Some((_, draft)) = self.wiki_draft.as_mut() {
+            field(ui, "Name", &mut draft.name);
+            ui.horizontal(|ui| {
+                ui.label("Type");
+                egui::ComboBox::from_id_salt("wiki_kind")
+                    .selected_text(draft.kind.clone())
+                    .show_ui(ui, |ui| {
+                        for option in crate::models::WIKI_TYPES {
+                            ui.selectable_value(&mut draft.kind, option.to_string(), option);
+                        }
+                    });
+            });
+            ui.label(RichText::new("ALIASES").size(10.0).strong().color(MUTED));
+            let mut aliases = draft.aliases.join(", ");
+            if ui
+                .add(egui::TextEdit::singleline(&mut aliases).desired_width(f32::INFINITY))
+                .changed()
+            {
+                draft.aliases = aliases
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|alias| !alias.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            ui.label(RichText::new("NOTES").size(10.0).strong().color(MUTED));
+            ui.add(
+                egui::TextEdit::multiline(&mut draft.notes)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Save entry").clicked() {
+                    save_entry = true;
+                }
+                if ui
+                    .button(RichText::new("Delete entry").color(DANGER))
+                    .clicked()
+                {
+                    delete_entry = true;
+                }
+            });
+        }
+        if save_entry {
+            if let Some((_, draft)) = self.wiki_draft.clone() {
+                match crate::desktop_curation::update_wiki_entry(&mut self.db, &id, &draft) {
+                    Ok(()) => match crate::desktop_import::save_archive(&self.db) {
+                        Ok(()) => {
+                            self.db_revision += 1;
+                            self.wiki_draft = None;
+                            self.status = Some("Wiki entry saved".to_string());
+                        }
+                        Err(err) => self.error = Some(err),
+                    },
+                    Err(err) => self.error = Some(err),
+                }
+            }
+        }
+        if delete_entry {
+            match crate::desktop_curation::delete_wiki_entry(&mut self.db, &id) {
+                Ok(()) => {
+                    let _ = crate::desktop_import::save_archive(&self.db);
+                    self.wiki_entry = None;
+                    self.related_ids = None;
+                    self.wiki_draft = None;
+                    self.db_revision += 1;
+                    self.status = Some("Wiki entry deleted".to_string());
+                }
+                Err(err) => self.error = Some(err),
+            }
+        }
     }
 
     fn central(&mut self, ctx: &egui::Context, typing: bool) {
@@ -1273,6 +1604,9 @@ impl DesktopApp {
                 // and the next frame recomputes it in `sync()`.
                 let matches = std::mem::take(&mut self.matches);
                 self.grid_shortcuts(ui, &matches, typing);
+                if self.select_mode {
+                    self.bulk_bar(ui, &matches);
+                }
 
                 if self.view == View::Wiki {
                     ui.heading("Wiki");
@@ -1350,6 +1684,12 @@ impl DesktopApp {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
+                        if self.select_mode {
+                            let mut checked = self.selected_ids.contains(&item.id);
+                            if ui.checkbox(&mut checked, "").changed() {
+                                self.toggle_selected(&item.id);
+                            }
+                        }
                         let (rect, response) =
                             ui.allocate_exact_size(vec2(54.0, 40.0), egui::Sense::click());
                         match &texture {
@@ -1373,7 +1713,11 @@ impl DesktopApp {
                             }
                         }
                         if response.clicked() {
-                            open = true;
+                            if self.select_mode {
+                                self.toggle_selected(&item.id);
+                            } else {
+                                open = true;
+                            }
                         }
                         ui.allocate_ui_with_layout(
                             vec2(260.0, 40.0),
@@ -1479,7 +1823,32 @@ impl DesktopApp {
                             egui::Stroke::new(1.5_f32, ACCENT),
                         );
                     }
-                    if item.favorite {
+                    if self.select_mode {
+                        let checked = self.selected_ids.contains(&item.id);
+                        let box_rect = Rect::from_min_size(
+                            rect.left_top() + vec2(8.0, 8.0),
+                            Vec2::splat(18.0),
+                        );
+                        painter.rect_filled(
+                            box_rect,
+                            4.0,
+                            if checked {
+                                ACCENT
+                            } else {
+                                Color32::from_black_alpha(160)
+                            },
+                        );
+                        painter.rect_stroke(
+                            box_rect,
+                            4.0,
+                            egui::Stroke::new(1.0_f32, Color32::WHITE),
+                        );
+                        if checked {
+                            let inner = box_rect.shrink(4.0);
+                            painter.rect_filled(inner, 2.0, Color32::WHITE);
+                        }
+                    }
+                    if item.favorite && !self.select_mode {
                         painter.text(
                             rect.left_top() + vec2(10.0, 7.0),
                             egui::Align2::LEFT_TOP,
@@ -1515,7 +1884,11 @@ impl DesktopApp {
                 }
 
                 if image_response.clicked() {
-                    open = true;
+                    if self.select_mode {
+                        self.toggle_selected(&item.id);
+                    } else {
+                        open = true;
+                    }
                 }
 
                 egui::Frame::none()
@@ -1532,7 +1905,11 @@ impl DesktopApp {
                             )
                             .clicked()
                         {
-                            open = true;
+                            if self.select_mode {
+                                self.toggle_selected(&item.id);
+                            } else {
+                                open = true;
+                            }
                         }
                         ui.label(
                             RichText::new(format!(
@@ -1590,6 +1967,10 @@ impl DesktopApp {
 
     fn details_panel(&mut self, ctx: &egui::Context) {
         let categories = self.facets.categories.clone();
+        let preview = self
+            .selected_id
+            .clone()
+            .and_then(|id| self.preview_texture(ctx, &id));
         egui::SidePanel::right("details_panel")
             .resizable(true)
             .default_width(340.0)
@@ -1628,6 +2009,24 @@ impl DesktopApp {
                                 .size(11.0)
                                 .color(MUTED_2),
                             );
+                            if let Some(texture) = &preview {
+                                ui.add_space(6.0);
+                                let size = texture.size_vec2();
+                                let scale = (ui.available_width() / size.x.max(1.0)).min(1.0);
+                                egui::Frame::none()
+                                    .fill(Color32::BLACK)
+                                    .rounding(10.0)
+                                    .show(ui, |ui| {
+                                        ui.add(egui::Image::new((texture.id(), size * scale)));
+                                    });
+                            } else if is_video(item) {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Video preview is not available in the native window yet.")
+                                        .size(11.0)
+                                        .color(MUTED_2),
+                                );
+                            }
                             section_title(ui, "CONTENT RATING");
                             content_rating_pills(ui, &mut item.contentRating);
                             section_title(ui, "STAR RATING");
@@ -1711,34 +2110,452 @@ impl DesktopApp {
             });
     }
 
-    fn windows(&mut self, ctx: &egui::Context) {
-        if self.show_settings {
-            let mut open = self.show_settings;
-            egui::Window::new("Settings")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    ui.label(format!(
-                        "Archive folder: {}",
-                        paths::resolve_archive_root(&self.db.config).display()
-                    ));
-                    ui.label(format!("Storage backend: {}", self.db.config.backend));
-                    ui.label(format!(
-                        "{} items • {} collections • {} wiki entries",
-                        self.db.items.len(),
-                        self.db.collections.len(),
-                        self.db.wiki.len()
-                    ));
-                    ui.separator();
-                    ui.weak(
-                        "Editing settings from the native window is not implemented yet. \
-                         Use the browser dashboard for archive root, folder template, tag \
-                         categories, duplicate handling, backend switching and the SauceNAO key.",
+    /// Native "Add media" window: drop list, folder scan and metadata defaults,
+    /// then a synchronous import through `desktop_import`.
+    fn import_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.import_dialog.as_mut() else {
+            return;
+        };
+        let mut open = true;
+        let mut import_clicked = false;
+        egui::Window::new("Add media")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(BG)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER))
+                    .rounding(12.0)
+                    .inner_margin(vec2(16.0, 14.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new("Drag & drop images or videos here").size(13.0));
+                            ui.label(
+                                RichText::new("dropping a folder scans it recursively")
+                                    .size(11.0)
+                                    .color(MUTED_2),
+                            );
+                        });
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("Folder");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dialog.folder)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(r"D:\incoming"),
                     );
                 });
-            self.show_settings = open;
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut dialog.recursive, "Include subfolders");
+                    if ui.button("Scan folder").clicked() && !dialog.folder.trim().is_empty() {
+                        dialog
+                            .files
+                            .extend(scan_folder(Path::new(dialog.folder.trim()), dialog.recursive));
+                        dialog.files.sort();
+                        dialog.files.dedup();
+                    }
+                    ui.weak(format!("{} file(s) queued", dialog.files.len()));
+                });
+                if !dialog.files.is_empty() {
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                        let mut remove = None;
+                        for (index, file) in dialog.files.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(file.display().to_string())
+                                        .size(11.0)
+                                        .color(MUTED),
+                                );
+                                if ui.small_button("×").clicked() {
+                                    remove = Some(index);
+                                }
+                            });
+                        }
+                        if let Some(index) = remove {
+                            dialog.files.remove(index);
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+                ui.columns(2, |cols| {
+                    field(&mut cols[0], "Series", &mut dialog.fandom);
+                    field(&mut cols[1], "Artist", &mut dialog.artist);
+                });
+                field(ui, "Tags (comma separated)", &mut dialog.tags);
+                field(ui, "Note", &mut dialog.note);
+                ui.horizontal(|ui| {
+                    ui.label("Content rating");
+                    egui::ComboBox::from_id_salt("import_content_rating")
+                        .selected_text(dialog.content_rating.clone())
+                        .show_ui(ui, |ui| {
+                            for option in CONTENT_RATINGS {
+                                ui.selectable_value(
+                                    &mut dialog.content_rating,
+                                    option.to_string(),
+                                    option,
+                                );
+                            }
+                        });
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Import").strong().color(Color32::WHITE),
+                            )
+                            .fill(ACCENT),
+                        )
+                        .clicked()
+                    {
+                        import_clicked = true;
+                    }
+                    ui.weak("Files are copied into the archive; originals stay put.");
+                });
+            });
+        if !open {
+            self.import_dialog = None;
+            return;
         }
+        if !import_clicked {
+            return;
+        }
+        // Last uses of `dialog`: copy what the import needs, ending the borrow.
+        let meta = ImportMeta {
+            fandom: dialog.fandom.trim().to_string(),
+            artist: dialog.artist.trim().to_string(),
+            tags: dialog.tags.clone(),
+            content_rating: dialog.content_rating.clone(),
+            note: dialog.note.clone(),
+        };
+        let files = dialog.files.clone();
+        let source_root = if dialog.folder.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(dialog.folder.trim()))
+        };
+
+        let report = import_files(&mut self.db, source_root.as_deref(), &files, &meta);
+        match crate::desktop_import::save_archive(&self.db) {
+            Ok(()) => {
+                self.import_dialog = None;
+                self.db_revision += 1;
+                self.error = report.errors.first().cloned();
+                self.status = Some(format!(
+                    "Imported {} • {} duplicates • {} skipped • {} errors",
+                    report.imported,
+                    report.duplicates,
+                    report.skipped,
+                    report.errors.len()
+                ));
+            }
+            Err(err) => {
+                self.error = Some(format!(
+                    "Imported {} file(s) but could not save the archive: {err}",
+                    report.imported
+                ));
+            }
+        }
+    }
+
+    fn toggle_selected(&mut self, id: &str) {
+        if !self.selected_ids.insert(id.to_string()) {
+            self.selected_ids.remove(id);
+        }
+    }
+
+    /// Run a bulk action over the current selection, persist and refresh.
+    fn run_bulk(&mut self, action: BulkAction) {
+        let ids: Vec<String> = self.selected_ids.iter().cloned().collect();
+        let report = apply_bulk(&mut self.db, &ids, &action);
+        if report.changed > 0 || report.deleted > 0 {
+            self.save();
+            self.db_revision += 1;
+            self.selected_ids.clear();
+            self.status = Some(format!(
+                "Bulk: {} changed, {} deleted",
+                report.changed, report.deleted
+            ));
+        }
+        if let Some(err) = report.errors.first() {
+            self.error = Some(err.clone());
+        }
+        if matches!(action, BulkAction::DeleteEntries) {
+            self.bulk_confirm_delete = false;
+        }
+    }
+
+    /// The browser's bulk bar: tag add/remove, rating, stars, favorite,
+    /// collection membership and a two-step delete.
+    fn bulk_bar(&mut self, ui: &mut egui::Ui, matches: &[Item]) {
+        let collections = self.facets.collections.clone();
+        egui::Frame::none()
+            .fill(accent_bg(24))
+            .stroke(egui::Stroke::new(1.0_f32, accent_bg(90)))
+            .rounding(11.0)
+            .inner_margin(vec2(12.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} selected", self.selected_ids.len()))
+                            .strong()
+                            .color(ACCENT_TEXT),
+                    );
+                    if ui.small_button("All").clicked() {
+                        self.selected_ids =
+                            matches.iter().map(|item| item.id.clone()).collect();
+                    }
+                    if ui.small_button("None").clicked() {
+                        self.selected_ids.clear();
+                    }
+                    ui.separator();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.bulk_tags)
+                            .desired_width(140.0)
+                            .hint_text("tag, tag"),
+                    );
+                    if ui.button("Add tags").clicked() {
+                        let tags = parse_tag_list(&self.bulk_tags);
+                        if !tags.is_empty() {
+                            self.run_bulk(BulkAction::AddTags(tags));
+                        }
+                    }
+                    if ui.button("Remove tags").clicked() {
+                        let tags = parse_tag_list(&self.bulk_tags);
+                        if !tags.is_empty() {
+                            self.run_bulk(BulkAction::RemoveTags(tags));
+                        }
+                    }
+                    ui.separator();
+                    egui::ComboBox::from_id_salt("bulk_content")
+                        .selected_text(if self.bulk_content.is_empty() {
+                            "Content rating".to_string()
+                        } else {
+                            self.bulk_content.clone()
+                        })
+                        .show_ui(ui, |ui| {
+                            for option in CONTENT_RATINGS {
+                                ui.selectable_value(
+                                    &mut self.bulk_content,
+                                    option.to_string(),
+                                    option,
+                                );
+                            }
+                        });
+                    if ui.button("Apply rating").clicked() && !self.bulk_content.is_empty() {
+                        self.run_bulk(BulkAction::SetContentRating(self.bulk_content.clone()));
+                    }
+                    ui.add(
+                        egui::DragValue::new(&mut self.bulk_stars)
+                            .range(0.0..=5.0)
+                            .speed(0.5),
+                    );
+                    if ui.button("Apply stars").clicked() {
+                        self.run_bulk(BulkAction::SetStarRating(self.bulk_stars));
+                    }
+                    if ui.button("♥ Favorite").clicked() {
+                        self.run_bulk(BulkAction::SetFavorite(true));
+                    }
+                    if ui.button("♡ Unfavorite").clicked() {
+                        self.run_bulk(BulkAction::SetFavorite(false));
+                    }
+                    ui.separator();
+                    egui::ComboBox::from_id_salt("bulk_collection")
+                        .selected_text(
+                            self.bulk_collection
+                                .clone()
+                                .unwrap_or_else(|| "Collection".to_string()),
+                        )
+                        .show_ui(ui, |ui| {
+                            for row in &collections {
+                                ui.selectable_value(
+                                    &mut self.bulk_collection,
+                                    Some(row.id.clone()),
+                                    row.name.clone(),
+                                );
+                            }
+                        });
+                    if ui.button("Add to collection").clicked() {
+                        if let Some(id) = self.bulk_collection.clone() {
+                            self.run_bulk(BulkAction::AddToCollection(id));
+                        }
+                    }
+                    if ui.button("Remove from collection").clicked() {
+                        if let Some(id) = self.bulk_collection.clone() {
+                            self.run_bulk(BulkAction::RemoveFromCollection(id));
+                        }
+                    }
+                    ui.separator();
+                    if self.bulk_confirm_delete {
+                        if ui
+                            .button(RichText::new("Confirm delete (files kept)").color(DANGER))
+                            .clicked()
+                        {
+                            self.run_bulk(BulkAction::DeleteEntries);
+                        }
+                        if ui.small_button("Cancel").clicked() {
+                            self.bulk_confirm_delete = false;
+                        }
+                    } else if ui
+                        .button(RichText::new("Delete entries").color(DANGER))
+                        .clicked()
+                    {
+                        self.bulk_confirm_delete = true;
+                    }
+                });
+            });
+        ui.add_space(8.0);
+    }
+
+    /// Editable Settings window backed by `desktop_settings::SettingsDraft`.
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let mut open = self.show_settings;
+        let mut save_clicked = false;
+        let mut revert_clicked = false;
+        let mut draft = self
+            .settings_draft
+            .clone()
+            .unwrap_or_else(|| SettingsDraft::from_config(&self.db.config));
+        let counts = format!(
+            "{} items • {} collections • {} wiki entries",
+            self.db.items.len(),
+            self.db.collections.len(),
+            self.db.wiki.len()
+        );
+        let resolved = paths::resolve_archive_root(&self.db.config).display().to_string();
+
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                ui.label(RichText::new(counts).size(11.0).color(MUTED_2));
+                ui.label(
+                    RichText::new(format!("Currently resolved archive: {resolved}"))
+                        .size(11.0)
+                        .color(MUTED_2),
+                );
+                ui.separator();
+                field(ui, "Archive folder", &mut draft.archive_root);
+                field(ui, "Folder template", &mut draft.organize_template);
+                ui.columns(2, |cols| {
+                    field(&mut cols[0], "Default series", &mut draft.default_fandom);
+                    field(&mut cols[1], "Default artist", &mut draft.default_artist);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Default content rating");
+                    egui::ComboBox::from_id_salt("settings_content_rating")
+                        .selected_text(draft.default_content_rating.clone())
+                        .show_ui(ui, |ui| {
+                            for option in CONTENT_RATINGS {
+                                ui.selectable_value(
+                                    &mut draft.default_content_rating,
+                                    option.to_string(),
+                                    option,
+                                );
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Duplicate handling");
+                    egui::ComboBox::from_id_salt("settings_duplicates")
+                        .selected_text(draft.duplicate_handling.clone())
+                        .show_ui(ui, |ui| {
+                            for option in desktop_settings::VALID_DUPLICATE_HANDLING {
+                                ui.selectable_value(
+                                    &mut draft.duplicate_handling,
+                                    option.to_string(),
+                                    option,
+                                );
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Storage backend");
+                    egui::ComboBox::from_id_salt("settings_backend")
+                        .selected_text(draft.backend.clone())
+                        .show_ui(ui, |ui| {
+                            for option in desktop_settings::VALID_BACKENDS {
+                                ui.selectable_value(
+                                    &mut draft.backend,
+                                    option.to_string(),
+                                    option,
+                                );
+                            }
+                        });
+                });
+                field(ui, "SauceNAO API key", &mut draft.saucenao_api_key);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Save settings").strong().color(Color32::WHITE),
+                            )
+                            .fill(ACCENT),
+                        )
+                        .clicked()
+                    {
+                        save_clicked = true;
+                    }
+                    if ui.button("Revert").clicked() {
+                        revert_clicked = true;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Changing the storage backend writes the whole archive into the new \
+                         store on save; restart the app afterwards.",
+                    )
+                    .size(10.5)
+                    .color(MUTED_2),
+                );
+            });
+
+        self.show_settings = open;
+        if revert_clicked {
+            draft = SettingsDraft::from_config(&self.db.config);
+        }
+        if save_clicked {
+            match draft.to_config(&self.db.config) {
+                Ok(config) => {
+                    let backend_changed = config.backend != self.db.config.backend;
+                    match desktop_settings::save(&config) {
+                        Ok(()) => {
+                            self.db.config = config;
+                            self.db_revision += 1;
+                            self.error = None;
+                            if backend_changed {
+                                self.save();
+                            }
+                            self.status = Some(if backend_changed {
+                                "Settings saved; archive migrated to the new backend".to_string()
+                            } else {
+                                "Settings saved".to_string()
+                            });
+                        }
+                        Err(err) => self.error = Some(format!("Could not save settings: {err}")),
+                    }
+                }
+                Err(err) => self.error = Some(err),
+            }
+        }
+        self.settings_draft = Some(draft);
+    }
+
+    fn windows(&mut self, ctx: &egui::Context) {
+        self.settings_window(ctx);
+        self.import_window(ctx);
 
         if self.show_duplicates {
             let mut open = self.show_duplicates;
@@ -2317,6 +3134,35 @@ fn decode_image(
     let decoded = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let size = [decoded.width() as usize, decoded.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_flat_samples().as_slice());
+    Some(ctx.load_texture(
+        label.to_string(),
+        color,
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
+/// Decode a full-size media file for the details preview, downscaled to at
+/// most 1200 px on the long edge so a huge scan cannot eat the GPU memory.
+fn decode_preview(ctx: &egui::Context, path: &Path, label: &str) -> Option<egui::TextureHandle> {
+    let bytes = std::fs::read(path).ok()?;
+    let decoded = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (width, height) = decoded.dimensions();
+    let max = 1200.0_f32;
+    let scale = (max / width as f32).min(max / height as f32).min(1.0);
+    let resized = if scale < 1.0 {
+        let target_w = (width as f32 * scale).max(1.0) as u32;
+        let target_h = (height as f32 * scale).max(1.0) as u32;
+        image::imageops::resize(
+            &decoded,
+            target_w,
+            target_h,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        decoded
+    };
+    let size = [resized.width() as usize, resized.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, resized.as_flat_samples().as_slice());
     Some(ctx.load_texture(
         label.to_string(),
         color,
