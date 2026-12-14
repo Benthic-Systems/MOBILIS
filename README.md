@@ -128,9 +128,8 @@ is in the archive (or in a wiki page), it is suggested everywhere:
 The **📖 Wiki** section is a Danbooru-style tag encyclopedia. Each entry has a canonical
 name, a type — artist, copyright (shown as Series in the UI), character or general —
 other names/handles (aliases), profile or reference links, notes, and a gallery of
-everything in the archive tagged
-with it. Aliases work as search terms: `char:usagi` finds items tagged `sailor_moon` if
-`usagi` is listed as an alias.
+everything in the archive tagged with it. Aliases work as search terms: `char:usagi`
+finds items tagged `sailor_moon` if `usagi` is listed as an alias.
 
 Wiki pages are **created automatically** when you import an artist, series or tag from
 link/source metadata. New entries start as stubs — open one from the sidebar 📖 icon,
