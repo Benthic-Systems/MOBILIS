@@ -57,7 +57,6 @@ These expansions leverage our differentiators and close the gaps users currently
 - [ ] **Danbooru API in the native window** — the read-only
       `/danbooru/v1/posts.json` HTTP API exists only in server mode; desktop
       mode opens no port.
-- [ ] **Autocomplete / tag suggestions** in the native editors (the browser has them).
 
 See [desktop-app.md](desktop-app.md) → *Feature parity*.
 

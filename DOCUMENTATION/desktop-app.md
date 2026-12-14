@@ -104,6 +104,7 @@ every frame.
 - Values matching a wiki entry name/alias expand to that entry's name plus its
   aliases (`search_names`). Tag categories come from `config.tagCategories`,
   wiki entries, and the artist/series sets built by `category_context`.
+
 ### Sort modes
 
 | Label | `sort` value | Behavior |
