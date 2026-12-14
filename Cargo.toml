@@ -1,6 +1,6 @@
 [package]
 name = "mobilis"
-version = "2.0.0-rc.1"
+version = "2.0.0-rc.2"
 edition = "2021"
 rust-version = "1.89"
 description = "MOBILIS - local, offline art archive (native desktop app)"

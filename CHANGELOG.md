@@ -47,6 +47,12 @@ All notable changes to MOBILIS. The format is based on
 - The Node HTTP server (replaced by the Rust axum port).
 - The superseded standalone `desktop/` prototype crate.
 
+## [2.0.0-rc.2] - 2026-12-14
+
+Brand integration: Inter and Fraunces embedded in the binary, the app icon
+embedded in the exe, 73 microcopy rewrites, and the README/design documentation
+updates. The detailed list stays in [Unreleased] above.
+
 ## [2.0.0-rc.1] - 2026-12-14
 
 First release candidate of the native-only MOBILIS: the egui desktop window is
