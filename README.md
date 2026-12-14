@@ -1,4 +1,15 @@
-# MOBILIS
+<div align="center">
+
+![MOBILIS — a local art archive](assets/branding/banner.svg)
+
+**A local art archive.** Your files stay. The catalog moves.
+
+[![Windows](https://img.shields.io/badge/Windows-native-0078D6?style=flat-square)](https://github.com/redivonaut/MOBILIS)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0d7f76?style=flat-square)](LICENSE)
+[![Offline-first](https://img.shields.io/badge/offline-first-4ecb8f?style=flat-square)](#how-it-works)
+[![No account](https://img.shields.io/badge/no%20account-ffc857?style=flat-square)](#name)
+
+</div>
 
 A private, local, tag-first app for archiving fan art on your HDD. Inspired by
 Danbooru's metadata model, but single-user, offline, and with real folder organization.
