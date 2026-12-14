@@ -33,6 +33,11 @@ pub const VALID_BACKENDS: [&str; 2] = ["json", "sqlite"];
 /// only ever emits these two spellings.
 pub const VALID_DUPLICATE_HANDLING: [&str; 2] = ["skip", "keep"];
 
+/// Accepted desktop theme values. Only `"light"` opts into pearl-light;
+/// `"dark"` (and any legacy/missing value normalized by `from_config`) keeps
+/// the shipped Abyss theme.
+pub const VALID_THEMES: [&str; 2] = ["dark", "light"];
+
 /// Editable settings as plain owned values, ready to be bound to native widgets.
 ///
 /// Every field corresponds one-to-one with a key handled by `Config::apply_raw`
@@ -40,7 +45,8 @@ pub const VALID_DUPLICATE_HANDLING: [&str; 2] = ["skip", "keep"];
 /// `archiveRoot`, `organizeTemplate`, `defaultFandom`, `defaultArtist`,
 /// `defaultContentRating`, `duplicateHandling`, `backend` and
 /// `saucenaoApiKey`. `sourceFolders` and `tagCategories` stay on the base
-/// config and are not exposed here.
+/// config and are not exposed here. The two native-only preferences
+/// (`hideDetailsPanel`, `theme`) live in the flattened `extra` map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsDraft {
     /// Archive folder; relative to the app root or absolute.
@@ -64,6 +70,11 @@ pub struct SettingsDraft {
     /// Stored in the config's flattened `extra` map under `hideDetailsPanel`,
     /// so the on-disk schema and every other key round-trip untouched.
     pub hide_details_panel: bool,
+    /// Native-UI-only theme choice: `"dark"` (Abyss) or `"light"` (Pearl).
+    ///
+    /// Stored in the config's flattened `extra` map under `theme`, exactly like
+    /// `hideDetailsPanel`. Unknown/missing values normalize to `"dark"`.
+    pub theme: String,
 }
 
 impl SettingsDraft {
@@ -93,6 +104,10 @@ impl SettingsDraft {
                 config.extra.get("hideDetailsPanel"),
                 Some(Value::Bool(true))
             ),
+            theme: match config.extra.get("theme").and_then(Value::as_str) {
+                Some("light") => "light".to_string(),
+                _ => "dark".to_string(),
+            },
         }
     }
 
@@ -132,6 +147,12 @@ impl SettingsDraft {
                 self.duplicate_handling
             ));
         }
+        if !VALID_THEMES.contains(&self.theme.as_str()) {
+            return Err(format!(
+                "Invalid theme '{}' (expected 'dark' or 'light')",
+                self.theme
+            ));
+        }
 
         let mut config = base.clone();
         config.archiveRoot = self.archive_root.clone();
@@ -145,6 +166,9 @@ impl SettingsDraft {
         config
             .extra
             .insert("hideDetailsPanel".to_string(), Value::Bool(self.hide_details_panel));
+        config
+            .extra
+            .insert("theme".to_string(), Value::String(self.theme.clone()));
         Ok(config)
     }
 }

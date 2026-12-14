@@ -16,6 +16,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::OnceLock;
 
 use eframe::egui;
 use egui::{pos2, vec2, Color32, Rect, RichText, Vec2};
@@ -24,7 +26,7 @@ use serde_json::Value;
 use crate::desktop_bulk::{apply_bulk, parse_tag_list, BulkAction};
 use crate::desktop_import::{import_files, scan_folder, ImportMeta, ImportOutcome, SourceInfo};
 use crate::desktop_settings::{self, SettingsDraft};
-use crate::models::{Collection, Item, CONTENT_RATINGS};
+use crate::models::{Collection, Config, Item, CONTENT_RATINGS};
 use crate::query::Query;
 use crate::search::{category_context, filter_items, tag_category};
 use crate::state::Db;
@@ -38,34 +40,235 @@ const SEARCH_FIELD: &str = "desktop_search_field";
 const DETAILS_WIDTH: f32 = 340.0;
 
 /* ------------------------------------------------------------------ */
-/* Palette — MOBILIS brand palette (Abyss & bioluminescence)          */
+/* Palette — MOBILIS brand palettes                                   */
 /* ------------------------------------------------------------------ */
 
-const BG: Color32 = Color32::from_rgb(0x07, 0x10, 0x16);
-const SIDEBAR_BG: Color32 = Color32::from_rgb(0x0a, 0x16, 0x1d);
-const PANEL: Color32 = Color32::from_rgb(0x0f, 0x1e, 0x26);
-const PANEL_2: Color32 = Color32::from_rgb(0x15, 0x27, 0x31);
-const BORDER: Color32 = Color32::from_rgb(0x1f, 0x35, 0x40);
-const TEXT: Color32 = Color32::from_rgb(0xe6, 0xee, 0xf2);
-const MUTED: Color32 = Color32::from_rgb(0x8f, 0xa4, 0xb0);
-const MUTED_2: Color32 = Color32::from_rgb(0x5f, 0x76, 0x84);
-const ACCENT: Color32 = Color32::from_rgb(0x35, 0xd0, 0xc0);
-const ACCENT_TEXT: Color32 = Color32::from_rgb(0x9f, 0xf0, 0xe4);
-const ACCENT_2: Color32 = Color32::from_rgb(0x7f, 0xe0, 0xc3);
-const GOLD: Color32 = Color32::from_rgb(0xff, 0xc8, 0x57);
-const DANGER: Color32 = Color32::from_rgb(0xff, 0x5c, 0x7a);
-const GREEN: Color32 = Color32::from_rgb(0x4e, 0xcb, 0x8f);
+/// Every theme-dependent colour the desktop UI draws.
+///
+/// `abyss()` reproduces the shipped "Abyss & bioluminescence" palette exactly
+/// (same hex values as before, so the default theme stays pixel-identical).
+/// `pearl()` implements the contrast-checked "pearl-light" tokens from
+/// `assets/branding/palette.json`.
+///
+/// The four tag-category hues are deliberately identical in both palettes:
+/// they are semantic and locked by the brand docs, not decorative colours.
+struct Palette {
+    /// True for Abyss, false for Pearl; selects egui's dark/light base visuals.
+    dark: bool,
+    bg: Color32,
+    sidebar_bg: Color32,
+    panel: Color32,
+    panel_2: Color32,
+    border: Color32,
+    text: Color32,
+    muted: Color32,
+    muted_2: Color32,
+    accent: Color32,
+    accent_text: Color32,
+    accent_2: Color32,
+    gold: Color32,
+    danger: Color32,
+    green: Color32,
+    /// Scroll-bar handle / faint foreground tint (no brand token; tuned per theme).
+    scroll_handle: Color32,
+    /// "General tags" facet dot (not a locked tag-category hue).
+    general_facet: Color32,
+    /// Badge background behind the rating label on a tile.
+    pill_bg: Color32,
+    /// Scrim behind the favourite heart on a tile.
+    heart_bg: Color32,
+    cat_artist: Color32,
+    cat_copyright: Color32,
+    cat_character: Color32,
+    cat_general: Color32,
+}
+
+impl Palette {
+    /// The shipped dark theme. Keep these values byte-for-byte unchanged.
+    fn abyss() -> Self {
+        Self {
+            dark: true,
+            bg: Color32::from_rgb(0x07, 0x10, 0x16),
+            sidebar_bg: Color32::from_rgb(0x0a, 0x16, 0x1d),
+            panel: Color32::from_rgb(0x0f, 0x1e, 0x26),
+            panel_2: Color32::from_rgb(0x15, 0x27, 0x31),
+            border: Color32::from_rgb(0x1f, 0x35, 0x40),
+            text: Color32::from_rgb(0xe6, 0xee, 0xf2),
+            muted: Color32::from_rgb(0x8f, 0xa4, 0xb0),
+            muted_2: Color32::from_rgb(0x5f, 0x76, 0x84),
+            accent: Color32::from_rgb(0x35, 0xd0, 0xc0),
+            accent_text: Color32::from_rgb(0x9f, 0xf0, 0xe4),
+            accent_2: Color32::from_rgb(0x7f, 0xe0, 0xc3),
+            gold: Color32::from_rgb(0xff, 0xc8, 0x57),
+            danger: Color32::from_rgb(0xff, 0x5c, 0x7a),
+            green: Color32::from_rgb(0x4e, 0xcb, 0x8f),
+            scroll_handle: Color32::from_rgb(0x2f, 0x6b, 0x70),
+            general_facet: Color32::from_rgb(0x5a, 0xa9, 0xff),
+            pill_bg: Color32::from_black_alpha(170),
+            heart_bg: Color32::from_black_alpha(150),
+            cat_artist: Color32::from_rgb(0xf4, 0x8f, 0xb1),
+            cat_copyright: Color32::from_rgb(0xba, 0x9c, 0xe8),
+            cat_character: Color32::from_rgb(0x8b, 0xd0, 0x8d),
+            cat_general: Color32::from_rgb(0x7f, 0xb8, 0xef),
+        }
+    }
+
+    /// The proposed light theme. The secondary teal is chosen as `accent-ink`
+    /// (`#0a5c55`): a second, darker teal from the same palette that stays
+    /// legible as text/tint on white surfaces. The tag hues stay locked to the
+    /// Abyss values (see `cat_*`).
+    fn pearl() -> Self {
+        Self {
+            dark: false,
+            bg: Color32::from_rgb(0xf4, 0xf7, 0xf6),
+            sidebar_bg: Color32::from_rgb(0xe9, 0xf0, 0xee),
+            panel: Color32::from_rgb(0xff, 0xff, 0xff),
+            panel_2: Color32::from_rgb(0xe2, 0xec, 0xea),
+            border: Color32::from_rgb(0xc9, 0xd8, 0xd4),
+            text: Color32::from_rgb(0x0a, 0x16, 0x1d),
+            muted: Color32::from_rgb(0x3f, 0x56, 0x5f),
+            muted_2: Color32::from_rgb(0x5f, 0x76, 0x80),
+            // `accent-fill` equals `accent` in pearl-light.
+            accent: Color32::from_rgb(0x0d, 0x7f, 0x76),
+            // `accent-ink` — dark teal text for light/tinted surfaces.
+            accent_text: Color32::from_rgb(0x0a, 0x5c, 0x55),
+            // Second teal: the same `accent-ink` tone (documented above).
+            accent_2: Color32::from_rgb(0x0a, 0x5c, 0x55),
+            gold: Color32::from_rgb(0x8a, 0x5a, 0x00),
+            danger: Color32::from_rgb(0xb6, 0x26, 0x47),
+            green: Color32::from_rgb(0x18, 0x79, 0x53),
+            scroll_handle: Color32::from_rgb(0x7a, 0xa6, 0x9f),
+            general_facet: Color32::from_rgb(0x2c, 0x69, 0xa8),
+            // Light scrims keep the dark rating/heart ink readable on tiles.
+            pill_bg: Color32::from_white_alpha(225),
+            heart_bg: Color32::from_white_alpha(215),
+            cat_artist: Color32::from_rgb(0xf4, 0x8f, 0xb1),
+            cat_copyright: Color32::from_rgb(0xba, 0x9c, 0xe8),
+            cat_character: Color32::from_rgb(0x8b, 0xd0, 0x8d),
+            cat_general: Color32::from_rgb(0x7f, 0xb8, 0xef),
+        }
+    }
+
+    /// Brand `accent` with an alpha, for the translucent teal fills.
+    fn accent_alpha(&self, alpha: u8) -> Color32 {
+        Color32::from_rgba_unmultiplied(self.accent.r(), self.accent.g(), self.accent.b(), alpha)
+    }
+
+    /// Translucent secondary teal (the active filter-row fill).
+    fn accent_2_alpha(&self, alpha: u8) -> Color32 {
+        Color32::from_rgba_unmultiplied(
+            self.accent_2.r(),
+            self.accent_2.g(),
+            self.accent_2.b(),
+            alpha,
+        )
+    }
+}
+
+/* The active theme is process-wide: it is chosen from config.json before the
+ * first frame and can be changed live from Settings. AtomicU8 keeps the
+ * accessor lock-free; `u8::MAX` means "not loaded from disk yet". */
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Theme {
+    Dark,
+    Light,
+}
+
+impl Theme {
+    const UNSET: u8 = u8::MAX;
+    const DARK_ID: u8 = 0;
+    const LIGHT_ID: u8 = 1;
+
+    fn id(self) -> u8 {
+        match self {
+            Theme::Dark => Self::DARK_ID,
+            Theme::Light => Self::LIGHT_ID,
+        }
+    }
+
+    fn from_id(id: u8) -> Self {
+        if id == Self::LIGHT_ID {
+            Theme::Light
+        } else {
+            Theme::Dark
+        }
+    }
+
+    /// `config.extra["theme"]`: only `"light"` selects Pearl; anything else
+    /// (absent, `"dark"`, or a legacy typo) keeps the shipped dark default.
+    fn from_config(config: &Config) -> Self {
+        match config.extra.get("theme").and_then(Value::as_str) {
+            Some("light") => Theme::Light,
+            _ => Theme::Dark,
+        }
+    }
+}
+
+static THEME_ID: AtomicU8 = AtomicU8::new(Theme::UNSET);
+
+struct Palettes {
+    abyss: Palette,
+    pearl: Palette,
+}
+
+static PALETTES: OnceLock<Palettes> = OnceLock::new();
+
+fn palettes() -> &'static Palettes {
+    PALETTES.get_or_init(|| Palettes {
+        abyss: Palette::abyss(),
+        pearl: Palette::pearl(),
+    })
+}
+
+/// Read config.json directly so the palette is correct even before
+/// `DesktopApp::new` has loaded the archive. Uses the same flattened extra map
+/// the Settings window persists, and falls back to dark when unreadable.
+fn theme() -> Theme {
+    let id = THEME_ID.load(Ordering::Relaxed);
+    if id != Theme::UNSET {
+        return Theme::from_id(id);
+    }
+    let from_disk = std::fs::read_to_string(paths::config_file())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|value| Theme::from_config(&crate::models::config_from_raw(&value)))
+        .unwrap_or(Theme::Dark);
+    let _ = THEME_ID.compare_exchange(
+        Theme::UNSET,
+        from_disk.id(),
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    );
+    Theme::from_id(THEME_ID.load(Ordering::Relaxed))
+}
+
+fn set_theme(new_theme: Theme) {
+    THEME_ID.store(new_theme.id(), Ordering::Relaxed);
+}
+
+/// The palette for the current theme. Every UI draw calls this, so switching
+/// the atomic in Settings recolours the whole app on the very next frame.
+fn palette() -> &'static Palette {
+    let set = palettes();
+    if theme() == Theme::Light {
+        &set.pearl
+    } else {
+        &set.abyss
+    }
+}
 
 fn accent_bg(alpha: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(0x35, 0xd0, 0xc0, alpha)
+    palette().accent_alpha(alpha)
 }
 
 fn rating_color(rating: &str) -> Color32 {
+    let p = palette();
     match rating {
-        "safe" => GREEN,
-        "suggestive" => GOLD,
-        "explicit" => DANGER,
-        _ => MUTED,
+        "safe" => p.green,
+        "suggestive" => p.gold,
+        "explicit" => p.danger,
+        _ => p.muted,
     }
 }
 
@@ -178,45 +381,8 @@ fn install_theme(ctx: &egui::Context) {
 
     ctx.set_fonts(fonts);
 
-    let mut visuals = egui::Visuals::dark();
-    visuals.override_text_color = Some(TEXT);
-    visuals.panel_fill = BG;
-    visuals.window_fill = PANEL;
-    visuals.extreme_bg_color = BG;
-    visuals.faint_bg_color = PANEL_2;
-    visuals.hyperlink_color = ACCENT;
-    visuals.selection.bg_fill = accent_bg(90);
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.noninteractive.bg_fill = PANEL;
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
-    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
-    visuals.widgets.inactive.bg_fill = PANEL;
-    visuals.widgets.inactive.weak_bg_fill = PANEL;
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, MUTED);
-    // Scrollbar handles borrow the inactive foreground stroke when
-    // `foreground_color` is set. `override_text_color` above keeps label text
-    // unaffected, so this only tints the bars (and faint widget strokes).
-    visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(0x2f, 0x6b, 0x70);
-    visuals.widgets.hovered.bg_fill = PANEL_2;
-    visuals.widgets.hovered.weak_bg_fill = PANEL_2;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, ACCENT_TEXT);
-    visuals.widgets.active.bg_fill = accent_bg(120);
-    visuals.widgets.active.weak_bg_fill = accent_bg(120);
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, ACCENT_TEXT);
-    for widget in [
-        &mut visuals.widgets.noninteractive,
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-        &mut visuals.widgets.open,
-    ] {
-        widget.rounding = egui::Rounding::same(8.0);
-    }
-    ctx.set_visuals(visuals);
-
+    // Fonts and spacing are installed once; colours come from the active
+    // palette and can be refreshed by Settings without rebuilding fonts.
     let mut style = (*ctx.style()).clone();
     // A little more air between controls; the window should feel de-crowded.
     style.spacing.item_spacing = vec2(10.0, 9.0);
@@ -252,6 +418,65 @@ fn install_theme(ctx: &egui::Context) {
         egui::FontId::new(11.5, egui::FontFamily::Proportional),
     );
     ctx.set_style(style);
+    apply_visuals(ctx);
+}
+
+/// Apply the active palette to egui's base visuals. Called at startup from
+/// `install_theme` and again from Settings when the theme changes, so the
+/// switch is live — no restart required. Fonts and spacing are left alone.
+fn apply_visuals(ctx: &egui::Context) {
+    let p = palette();
+    let mut visuals = if p.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.override_text_color = Some(p.text);
+    visuals.panel_fill = p.bg;
+    visuals.window_fill = p.panel;
+    visuals.extreme_bg_color = p.bg;
+    visuals.faint_bg_color = p.panel_2;
+    visuals.hyperlink_color = p.accent;
+    visuals.selection.bg_fill = p.accent_alpha(90);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.noninteractive.bg_fill = p.panel;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, p.border);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, p.text);
+    visuals.widgets.inactive.bg_fill = p.panel;
+    visuals.widgets.inactive.weak_bg_fill = p.panel;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, p.border);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, p.muted);
+    // Scrollbar handles borrow the inactive foreground stroke when
+    // `foreground_color` is set. `override_text_color` above keeps label text
+    // unaffected, so this only tints the bars (and faint widget strokes).
+    visuals.widgets.inactive.fg_stroke.color = p.scroll_handle;
+    visuals.widgets.hovered.bg_fill = p.panel_2;
+    visuals.widgets.hovered.weak_bg_fill = p.panel_2;
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, p.accent_text);
+    visuals.widgets.active.bg_fill = p.accent_alpha(120);
+    visuals.widgets.active.weak_bg_fill = p.accent_alpha(120);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, p.accent_text);
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.rounding = egui::Rounding::same(8.0);
+    }
+    ctx.set_visuals(visuals);
+}
+
+/// Point the process-wide palette at the persisted theme and repaint. Used by
+/// Settings after a save (and after a backup restore, whose snapshot may carry
+/// a config section), making the switch live without a restart.
+fn sync_theme_from_config(ctx: &egui::Context, config: &Config) {
+    set_theme(Theme::from_config(config));
+    apply_visuals(ctx);
+    ctx.request_repaint();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1243,13 +1468,13 @@ impl DesktopApp {
         egui::TopBottomPanel::top("top_bar")
             .frame(
                 egui::Frame::none()
-                    .fill(SIDEBAR_BG)
+                    .fill(palette().sidebar_bg)
                     .inner_margin(vec2(24.0, 12.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     egui::Frame::none()
-                        .fill(ACCENT)
+                        .fill(palette().accent)
                         .rounding(12.0)
                         .inner_margin(vec2(9.0, 7.0))
                         .show(ui, |ui| {
@@ -1262,7 +1487,7 @@ impl DesktopApp {
                                 egui::Button::new(
                                     RichText::new("Add media").strong().color(Color32::WHITE),
                                 )
-                                .fill(ACCENT),
+                                .fill(palette().accent),
                             )
                             .clicked()
                         {
@@ -1305,13 +1530,13 @@ impl DesktopApp {
             ui.label(
                 RichText::new(self.page_title())
                     .font(display_font_id(21.0))
-                    .color(TEXT),
+                    .color(palette().text),
             );
             ui.add_space(4.0);
             ui.label(
                 RichText::new(format!("{} items", matches.len()))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(palette().muted),
             );
             ui.add_space(14.0);
 
@@ -1329,7 +1554,7 @@ impl DesktopApp {
                 .id(egui::Id::new(SEARCH_FIELD))
                 .desired_width(search_width);
             if query_empty {
-                field = field.hint_text(RichText::new("Search").italics().color(MUTED_2));
+                field = field.hint_text(RichText::new("Search").italics().color(palette().muted_2));
             }
             let response = ui.add(field);
             response.on_hover_text(
@@ -1369,7 +1594,7 @@ impl DesktopApp {
                     let details_fill = if self.show_grid_details {
                         accent_bg(64)
                     } else {
-                        PANEL_2
+                        palette().panel_2
                     };
                     if ui
                         .add(
@@ -1377,9 +1602,9 @@ impl DesktopApp {
                                 RichText::new("Details")
                                     .size(12.0)
                                     .color(if self.show_grid_details {
-                                        ACCENT_TEXT
+                                        palette().accent_text
                                     } else {
-                                        MUTED
+                                        palette().muted
                                     }),
                             )
                             .fill(details_fill),
@@ -1411,14 +1636,14 @@ impl DesktopApp {
                     });
                 // "Select" is a real pill with a visible active state.
                 let select_fill = if self.select_mode {
-                    ACCENT
+                    palette().accent
                 } else {
-                    PANEL_2
+                    palette().panel_2
                 };
                 let select_text = if self.select_mode {
                     Color32::WHITE
                 } else {
-                    MUTED
+                    palette().muted
                 };
                 if ui
                     .add(
@@ -1426,7 +1651,7 @@ impl DesktopApp {
                             .fill(select_fill)
                             .stroke(egui::Stroke::new(
                                 1.0_f32,
-                                if self.select_mode { ACCENT } else { BORDER },
+                                if self.select_mode { palette().accent } else { palette().border },
                             )),
                     )
                     .clicked()
@@ -1477,9 +1702,9 @@ impl DesktopApp {
             egui::Layout::left_to_right(egui::Align::Min),
             |ui| {
                 if let Some(error) = &self.error {
-                    ui.colored_label(DANGER, error);
+                    ui.colored_label(palette().danger, error);
                 } else if let Some(status) = &self.status {
-                    ui.colored_label(GREEN, status);
+                    ui.colored_label(palette().green, status);
                 }
             },
         );
@@ -1576,7 +1801,7 @@ impl DesktopApp {
             .exact_width(250.0)
             .frame(
                 egui::Frame::none()
-                    .fill(SIDEBAR_BG)
+                    .fill(palette().sidebar_bg)
                     .inner_margin(vec2(14.0, 18.0)),
             )
             .show(ctx, |ui| {
@@ -1615,7 +1840,7 @@ impl DesktopApp {
                                     .hint_text(
                                         RichText::new("New collection…")
                                             .italics()
-                                            .color(MUTED_2),
+                                            .color(palette().muted_2),
                                     ),
                             );
                             if ui
@@ -1623,7 +1848,7 @@ impl DesktopApp {
                                     egui::Button::new(
                                         RichText::new("Add").strong().color(Color32::WHITE),
                                     )
-                                    .fill(ACCENT),
+                                    .fill(palette().accent),
                                 )
                                 .clicked()
                             {
@@ -1650,7 +1875,7 @@ impl DesktopApp {
                         }
                         for row in &collections {
                             let active = self.collection.as_deref() == Some(row.id.as_str());
-                            if filter_row(ui, active, GOLD, &row.name, row.total) {
+                            if filter_row(ui, active, palette().gold, &row.name, row.total) {
                                 self.toggle_collection(&row.id);
                             }
                         }
@@ -1718,7 +1943,7 @@ impl DesktopApp {
                         for (name, count) in &series {
                             let active = self.browse.as_ref()
                                 == Some(&(BrowseKind::Series, name.clone()));
-                            if filter_row(ui, active, ACCENT, name, *count) {
+                            if filter_row(ui, active, palette().accent, name, *count) {
                                 self.toggle_browse(BrowseKind::Series, name);
                             }
                         }
@@ -1731,7 +1956,7 @@ impl DesktopApp {
                         for (name, count) in &characters {
                             let token = format!("char:{name}");
                             let active = self.tag_filter.as_deref() == Some(token.as_str());
-                            if filter_row(ui, active, GREEN, name, *count) {
+                            if filter_row(ui, active, palette().green, name, *count) {
                                 self.toggle_tag_filter(token);
                             }
                         }
@@ -1744,7 +1969,7 @@ impl DesktopApp {
                         for (name, count) in &artists {
                             let active = self.browse.as_ref()
                                 == Some(&(BrowseKind::Artist, name.clone()));
-                            if filter_row(ui, active, ACCENT_2, name, *count) {
+                            if filter_row(ui, active, palette().accent_2, name, *count) {
                                 self.toggle_browse(BrowseKind::Artist, name);
                             }
                         }
@@ -1757,7 +1982,7 @@ impl DesktopApp {
                         for (name, count) in &general {
                             let token = format!("tag:{name}");
                             let active = self.tag_filter.as_deref() == Some(token.as_str());
-                            if filter_row(ui, active, Color32::from_rgb(0x5a, 0xa9, 0xff), name, *count)
+                            if filter_row(ui, active, palette().general_facet, name, *count)
                             {
                                 self.toggle_tag_filter(token);
                             }
@@ -1778,7 +2003,7 @@ impl DesktopApp {
                             self.show_settings = true;
                         }
                         ui.add_space(4.0);
-                        ui.label(RichText::new(storage).size(10.0).color(MUTED_2));
+                        ui.label(RichText::new(storage).size(10.0).color(palette().muted_2));
                     });
             });
     }
@@ -1846,7 +2071,7 @@ impl DesktopApp {
             let label = RichText::new(format!("{name} ({total})"))
                 .size(12.5)
                 .color(if active {
-                    ACCENT_2
+                    palette().accent_2
                 } else {
                     category_color(kind)
                 });
@@ -1861,14 +2086,14 @@ impl DesktopApp {
             ui.label(
                 RichText::new(format!("{kind} • {}", truncate(&alias_text, 40)))
                     .size(10.0)
-                    .color(MUTED_2),
+                    .color(palette().muted_2),
             );
             if !notes.is_empty() {
                 ui.label(
                     RichText::new(truncate(notes, 60))
                         .size(10.0)
                         .italics()
-                        .color(MUTED_2),
+                        .color(palette().muted_2),
                 );
             }
         }
@@ -1895,17 +2120,17 @@ impl DesktopApp {
         ui.label(
             RichText::new(format!("Type: {}   Items: {total}", entry.r#type))
                 .size(11.0)
-                .color(MUTED),
+                .color(palette().muted),
         );
         if !entry.aliases.is_empty() {
             ui.label(
                 RichText::new(format!("Aliases: {}", entry.aliases.join(", ")))
                     .size(11.0)
-                    .color(MUTED_2),
+                    .color(palette().muted_2),
             );
         }
         if !entry.notes.is_empty() {
-            ui.label(RichText::new(entry.notes.as_str()).size(11.5).color(MUTED));
+            ui.label(RichText::new(entry.notes.as_str()).size(11.5).color(palette().muted));
         }
         match self.wiki_image(ui.ctx(), &id) {
             Some(texture) => {
@@ -1915,7 +2140,7 @@ impl DesktopApp {
                 ui.add(egui::Image::new((texture.id(), size * scale)));
             }
             None => {
-                ui.label(RichText::new("No cached image.").size(11.0).color(MUTED_2));
+                ui.label(RichText::new("No cached image.").size(11.0).color(palette().muted_2));
             }
         }
 
@@ -1951,7 +2176,7 @@ impl DesktopApp {
                         }
                     });
             });
-            ui.label(RichText::new("ALIASES").size(10.0).strong().color(MUTED));
+            ui.label(RichText::new("ALIASES").size(10.0).strong().color(palette().muted));
             let mut aliases = draft.aliases.join(", ");
             if ui
                 .add(egui::TextEdit::singleline(&mut aliases).desired_width(f32::INFINITY))
@@ -1964,7 +2189,7 @@ impl DesktopApp {
                     .map(str::to_string)
                     .collect();
             }
-            ui.label(RichText::new("NOTES").size(10.0).strong().color(MUTED));
+            ui.label(RichText::new("NOTES").size(10.0).strong().color(palette().muted));
             ui.add(
                 egui::TextEdit::multiline(&mut draft.notes)
                     .desired_rows(3)
@@ -1975,14 +2200,14 @@ impl DesktopApp {
                     save_entry = true;
                 }
                 if ui
-                    .button(RichText::new("Delete wiki entry").color(DANGER))
+                    .button(RichText::new("Delete wiki entry").color(palette().danger))
                     .clicked()
                 {
                     delete_entry = true;
                 }
             });
             ui.separator();
-            ui.label(RichText::new("MERGE INTO ANOTHER TAG").size(10.0).strong().color(MUTED));
+            ui.label(RichText::new("MERGE INTO ANOTHER TAG").size(10.0).strong().color(palette().muted));
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut merge_target)
@@ -2057,7 +2282,7 @@ impl DesktopApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(BG)
+                    .fill(palette().bg)
                     .inner_margin(vec2(26.0, 16.0)),
             )
             .show(ctx, |ui| {
@@ -2154,8 +2379,8 @@ impl DesktopApp {
             let mut open = false;
             let mut toggle_fav = false;
             egui::Frame::none()
-                .fill(PANEL)
-                .stroke(egui::Stroke::new(1.0_f32, if selected { ACCENT } else { BORDER }))
+                .fill(palette().panel)
+                .stroke(egui::Stroke::new(1.0_f32, if selected { palette().accent } else { palette().border }))
                 .rounding(10.0)
                 .inner_margin(vec2(10.0, 7.0))
                 .show(ui, |ui| {
@@ -2179,13 +2404,13 @@ impl DesktopApp {
                                 );
                             }
                             None => {
-                                ui.painter().rect_filled(rect, 6.0, PANEL_2);
+                                ui.painter().rect_filled(rect, 6.0, palette().panel_2);
                                 ui.painter().text(
                                     rect.center(),
                                     egui::Align2::CENTER_CENTER,
                                     "no preview",
                                     egui::FontId::proportional(10.0),
-                                    MUTED_2,
+                                    palette().muted_2,
                                 );
                             }
                         }
@@ -2217,17 +2442,17 @@ impl DesktopApp {
                                         non_empty(&item.fandom, "no series")
                                     ))
                                     .size(11.0)
-                                    .color(MUTED_2),
+                                    .color(palette().muted_2),
                                 );
                             },
                         );
-                        ui.label(RichText::new(truncate(&item.tags.join(", "), 30)).size(11.0).color(MUTED));
+                        ui.label(RichText::new(truncate(&item.tags.join(", "), 30)).size(11.0).color(palette().muted));
                         ui.label(RichText::new(&item.contentRating).size(10.0).color(rating_color(&item.contentRating)));
                         if ui
                             .add(
                                 egui::Button::new(
                                     RichText::new("♥")
-                                        .color(if item.favorite { ACCENT_2 } else { MUTED_2 }),
+                                        .color(if item.favorite { palette().accent_2 } else { palette().muted_2 }),
                                 )
                                 .frame(false),
                             )
@@ -2254,8 +2479,8 @@ impl DesktopApp {
         let hover_id = egui::Id::new(("card_hover", item.id.as_str()));
 
         egui::Frame::none()
-            .fill(PANEL)
-            .stroke(egui::Stroke::new(1.0_f32, if selected { ACCENT } else { BORDER }))
+            .fill(palette().panel)
+            .stroke(egui::Stroke::new(1.0_f32, if selected { palette().accent } else { palette().border }))
             .rounding(14.0)
             .show(ui, |ui| {
                 ui.set_width(width);
@@ -2273,7 +2498,7 @@ impl DesktopApp {
                     );
                     let heart_response = ui.allocate_rect(heart_rect, egui::Sense::click());
                     let painter = ui.painter();
-                    painter.rect_filled(rect, 0.0, PANEL_2);
+                    painter.rect_filled(rect, 0.0, palette().panel_2);
                     match &texture {
                         Some(texture) => {
                             painter.image(
@@ -2294,7 +2519,7 @@ impl DesktopApp {
                                 egui::Align2::CENTER_CENTER,
                                 placeholder,
                                 egui::FontId::proportional(font_size),
-                                MUTED_2,
+                                palette().muted_2,
                             );
                         }
                     }
@@ -2320,7 +2545,7 @@ impl DesktopApp {
                             box_rect,
                             4.0,
                             if checked {
-                                ACCENT
+                                palette().accent
                             } else {
                                 Color32::from_black_alpha(160)
                             },
@@ -2355,22 +2580,22 @@ impl DesktopApp {
                             rect.right_bottom() - vec2(size.x + 8.0, size.y + 8.0),
                             size,
                         );
-                        painter.rect_filled(pill, 5.0, Color32::from_black_alpha(170));
+                        painter.rect_filled(pill, 5.0, palette().pill_bg);
                         painter.galley(pill.min + vec2(5.0, 1.5), galley, color);
                     }
                     if item.favorite || heart_response.hovered() {
                         painter.rect_filled(
                             heart_rect.expand(2.0),
                             8.0,
-                            Color32::from_black_alpha(150),
+                            palette().heart_bg,
                         );
                     }
                     let heart_color = if item.favorite {
-                        ACCENT_2
+                        palette().accent_2
                     } else if heart_response.hovered() {
-                        ACCENT_TEXT
+                        palette().accent_text
                     } else {
-                        MUTED
+                        palette().muted
                     };
                     painter.text(
                         heart_rect.center(),
@@ -2417,7 +2642,7 @@ impl DesktopApp {
                                 non_empty(&item.fandom, "no series")
                             ))
                             .size(11.0)
-                            .color(MUTED),
+                            .color(palette().muted),
                         );
                         if !item.tags.is_empty() {
                             ui.horizontal_wrapped(|ui| {
@@ -2469,7 +2694,7 @@ impl DesktopApp {
             .exact_width(DETAILS_WIDTH * t)
             .frame(
                 egui::Frame::none()
-                    .fill(SIDEBAR_BG)
+                    .fill(palette().sidebar_bg)
                     .inner_margin(vec2(16.0, 14.0)),
             )
             .show(ctx, |ui| {
@@ -2492,7 +2717,7 @@ impl DesktopApp {
                     if let Some(id) = selected_id {
                         if let Some(item) = self.db.items.iter_mut().find(|item| item.id == id) {
                             ui.label(
-                                RichText::new(display_title(item)).heading().color(TEXT),
+                                RichText::new(display_title(item)).heading().color(palette().text),
                             );
                             ui.label(
                                 RichText::new(format!(
@@ -2502,7 +2727,7 @@ impl DesktopApp {
                                     if is_video(item) { "video" } else { "image" }
                                 ))
                                 .size(11.0)
-                                .color(MUTED_2),
+                                .color(palette().muted_2),
                             );
                             if let Some(texture) = &preview {
                                 ui.add_space(6.0);
@@ -2521,7 +2746,7 @@ impl DesktopApp {
                                         "No video frame available (ffmpeg missing?) — use Open to play it.",
                                     )
                                     .size(11.0)
-                                    .color(MUTED_2),
+                                    .color(palette().muted_2),
                                 );
                             }
                             section_title(ui, "CONTENT RATING");
@@ -2535,7 +2760,7 @@ impl DesktopApp {
                             // adding many can no longer push the pane forever.
                             ui.add_space(10.0);
                             egui::CollapsingHeader::new(
-                                RichText::new("TAGS").size(10.5).strong().color(MUTED_2),
+                                RichText::new("TAGS").size(10.5).strong().color(palette().muted_2),
                             )
                             .default_open(true)
                             .show(ui, |ui| {
@@ -2592,20 +2817,20 @@ impl DesktopApp {
                             field(ui, "Path", &mut item.sourcePath);
                             section_title(ui, "FILE");
                             egui::Frame::none()
-                                .fill(BG)
-                                .stroke(egui::Stroke::new(1.0_f32, BORDER))
+                                .fill(palette().bg)
+                                .stroke(egui::Stroke::new(1.0_f32, palette().border))
                                 .rounding(8.0)
                                 .inner_margin(vec2(9.0, 7.0))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new(&item.path).size(11.0).color(MUTED),
+                                        RichText::new(&item.path).size(11.0).color(palette().muted),
                                     );
                                 });
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new(format!("ID: {}", item.id))
                                     .size(10.0)
-                                    .color(MUTED_2),
+                                    .color(palette().muted_2),
                             );
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
@@ -2628,7 +2853,7 @@ impl DesktopApp {
                                         egui::Button::new(
                                             RichText::new("Save").strong().color(Color32::WHITE),
                                         )
-                                        .fill(ACCENT),
+                                        .fill(palette().accent),
                                     )
                                     .clicked()
                                 {
@@ -2640,7 +2865,7 @@ impl DesktopApp {
                         }
                     } else {
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Select an item to view its details.").color(MUTED));
+                        ui.label(RichText::new("Select an item to view its details.").color(palette().muted));
                         ui.add_space(4.0);
                         ui.weak("Edits stay in memory until you press Save.");
                     }
@@ -2692,8 +2917,8 @@ impl DesktopApp {
             .default_width(560.0)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(BG)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER))
+                    .fill(palette().bg)
+                    .stroke(egui::Stroke::new(1.0_f32, palette().border))
                     .rounding(12.0)
                     .inner_margin(vec2(16.0, 14.0))
                     .show(ui, |ui| {
@@ -2703,7 +2928,7 @@ impl DesktopApp {
                             ui.label(
                                 RichText::new("A folder is scanned, including subfolders.")
                                     .size(11.0)
-                                    .color(MUTED_2),
+                                    .color(palette().muted_2),
                             );
                         });
                     });
@@ -2736,7 +2961,7 @@ impl DesktopApp {
                                 ui.label(
                                     RichText::new(file.display().to_string())
                                         .size(11.0)
-                                        .color(MUTED),
+                                        .color(palette().muted),
                                 );
                                 if ui.small_button("×").clicked() {
                                     remove = Some(index);
@@ -2776,7 +3001,7 @@ impl DesktopApp {
                             egui::Button::new(
                                 RichText::new("Import files").strong().color(Color32::WHITE),
                             )
-                            .fill(ACCENT),
+                            .fill(palette().accent),
                         )
                         .clicked()
                     {
@@ -2876,7 +3101,7 @@ impl DesktopApp {
                     ui.label(
                         RichText::new(format!("{} selected", self.selected_ids.len()))
                             .strong()
-                            .color(ACCENT_TEXT),
+                            .color(palette().accent_text),
                     );
                     if ui.small_button("All").clicked() {
                         self.selected_ids =
@@ -3043,7 +3268,7 @@ impl DesktopApp {
                     ui.separator();
                     if self.bulk_confirm_delete {
                         if ui
-                            .button(RichText::new("Confirm delete (files kept)").color(DANGER))
+                            .button(RichText::new("Confirm delete (files kept)").color(palette().danger))
                             .clicked()
                         {
                             self.run_bulk(BulkAction::DeleteEntries);
@@ -3052,7 +3277,7 @@ impl DesktopApp {
                             self.bulk_confirm_delete = false;
                         }
                     } else if ui
-                        .button(RichText::new("Delete entries").color(DANGER))
+                        .button(RichText::new("Delete entries").color(palette().danger))
                         .clicked()
                     {
                         self.bulk_confirm_delete = true;
@@ -3089,11 +3314,11 @@ impl DesktopApp {
             .resizable(true)
             .default_width(460.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new(counts).size(11.0).color(MUTED_2));
+                ui.label(RichText::new(counts).size(11.0).color(palette().muted_2));
                 ui.label(
                     RichText::new(format!("Currently resolved archive: {resolved}"))
                         .size(11.0)
-                        .color(MUTED_2),
+                        .color(palette().muted_2),
                 );
                 ui.separator();
                 field(ui, "Archive folder", &mut draft.archive_root);
@@ -3122,7 +3347,35 @@ impl DesktopApp {
                     ui.label(
                         RichText::new("Keeps the right-hand panel closed, even with a selection.")
                             .size(11.0)
-                            .color(MUTED_2),
+                            .color(palette().muted_2),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Theme");
+                    egui::ComboBox::from_id_salt("settings_theme")
+                        .selected_text(if draft.theme == "light" {
+                            "Pearl light"
+                        } else {
+                            "Abyss dark"
+                        })
+                        .show_ui(ui, |ui| {
+                            for option in desktop_settings::VALID_THEMES {
+                                let label = if option == "light" {
+                                    "Pearl light"
+                                } else {
+                                    "Abyss dark"
+                                };
+                                ui.selectable_value(
+                                    &mut draft.theme,
+                                    option.to_string(),
+                                    label,
+                                );
+                            }
+                        });
+                    ui.label(
+                        RichText::new("Applies as soon as you save settings.")
+                            .size(11.0)
+                            .color(palette().muted_2),
                     );
                 });
                 ui.horizontal(|ui| {
@@ -3159,7 +3412,7 @@ impl DesktopApp {
                     RichText::new("Backup, export and import")
                         .size(10.5)
                         .strong()
-                        .color(MUTED_2),
+                        .color(palette().muted_2),
                 );
                 let backups = crate::desktop_backup::list_backups();
                 if backups.is_empty() {
@@ -3169,7 +3422,7 @@ impl DesktopApp {
                         for backup in &backups {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(&backup.name).size(11.0).color(MUTED),
+                                    RichText::new(&backup.name).size(11.0).color(palette().muted),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -3180,7 +3433,7 @@ impl DesktopApp {
                                                 backup.size as f64 / 1024.0
                                             ))
                                             .size(10.0)
-                                            .color(MUTED_2),
+                                            .color(palette().muted_2),
                                         );
                                         if ui.small_button("Copy backup").clicked()
                                             && !self.backup_path.trim().is_empty()
@@ -3207,7 +3460,7 @@ impl DesktopApp {
                                         };
                                         if confirming {
                                             ui.colored_label(
-                                                GOLD,
+                                                palette().gold,
                                                 "Restore replaces the current catalog. Media files are not touched.",
                                             );
                                         }
@@ -3273,7 +3526,7 @@ impl DesktopApp {
                             egui::Button::new(
                                 RichText::new("Save settings").strong().color(Color32::WHITE),
                             )
-                            .fill(ACCENT),
+                            .fill(palette().accent),
                         )
                         .clicked()
                     {
@@ -3290,7 +3543,7 @@ impl DesktopApp {
                          Restart the app afterwards.",
                     )
                     .size(10.5)
-                    .color(MUTED_2),
+                    .color(palette().muted_2),
                 );
             });
 
@@ -3309,6 +3562,7 @@ impl DesktopApp {
                         self.db.config.extra.get("hideDetailsPanel"),
                         Some(Value::Bool(true))
                     );
+                    sync_theme_from_config(ctx, &self.db.config);
                     self.save();
                     self.db_revision += 1;
                     match config_result {
@@ -3332,6 +3586,7 @@ impl DesktopApp {
                                 self.db.config.extra.get("hideDetailsPanel"),
                                 Some(Value::Bool(true))
                             );
+                            sync_theme_from_config(ctx, &self.db.config);
                             self.db_revision += 1;
                             self.error = None;
                             if backend_changed {
@@ -3681,7 +3936,7 @@ impl DesktopApp {
                         ui.label("Resolving…");
                     }
                     if !dialog.errors.is_empty() {
-                        ui.colored_label(DANGER, count_label(dialog.errors.len(), "error"));
+                        ui.colored_label(palette().danger, count_label(dialog.errors.len(), "error"));
                     }
                 });
                 if let Some(info) = &dialog.info {
@@ -3689,7 +3944,7 @@ impl DesktopApp {
                     ui.label(
                         RichText::new(format!("{} • {}", info.platform(), info.resolver()))
                             .size(11.0)
-                            .color(MUTED_2),
+                            .color(palette().muted_2),
                     );
                     // Show the author name prominently and keep the handle
                     // visible next to it (the handle is not the artist name).
@@ -3698,13 +3953,13 @@ impl DesktopApp {
                     if !author.is_empty() || !handle.is_empty() {
                         ui.horizontal(|ui| {
                             if !author.is_empty() {
-                                ui.label(RichText::new(&author).strong().color(TEXT));
+                                ui.label(RichText::new(&author).strong().color(palette().text));
                             }
                             if !handle.is_empty() {
                                 ui.label(
                                     RichText::new(format!("@{handle}"))
                                         .size(11.5)
-                                        .color(ACCENT_2),
+                                        .color(palette().accent_2),
                                 );
                             }
                         });
@@ -3775,7 +4030,7 @@ impl DesktopApp {
                                         .strong()
                                         .color(Color32::WHITE),
                                 )
-                                .fill(ACCENT),
+                                .fill(palette().accent),
                             )
                             .clicked()
                         {
@@ -3790,7 +4045,7 @@ impl DesktopApp {
                         }
                     });
                     for error in dialog.errors.iter().take(4) {
-                        ui.colored_label(DANGER, truncate(error, 160));
+                        ui.colored_label(palette().danger, truncate(error, 160));
                     }
                 }
             });
@@ -3865,7 +4120,7 @@ impl DesktopApp {
                         });
                     if dialog.tools.is_empty() {
                         ui.colored_label(
-                            DANGER,
+                            palette().danger,
                             "Neither gallery-dl nor yt-dlp is on PATH.",
                         );
                     } else {
@@ -3909,7 +4164,7 @@ impl DesktopApp {
                                     .strong()
                                     .color(Color32::WHITE),
                             )
-                            .fill(ACCENT),
+                            .fill(palette().accent),
                         )
                         .clicked()
                     {
@@ -4014,7 +4269,7 @@ impl DesktopApp {
                     .unwrap_or_else(|| id.clone());
                 ui.label(RichText::new(title).strong());
                 if let Some(message) = value.get("header").and_then(|header| header.get("message")).filter(|v| !v.is_null()) {
-                    ui.colored_label(DANGER, jsutil::js_to_string(message));
+                    ui.colored_label(palette().danger, jsutil::js_to_string(message));
                 }
                 let results = value
                     .get("results")
@@ -4057,8 +4312,8 @@ impl DesktopApp {
                             .map(jsutil::js_to_string)
                             .unwrap_or_default();
                         egui::Frame::none()
-                            .fill(PANEL)
-                            .stroke(egui::Stroke::new(1.0_f32, BORDER))
+                            .fill(palette().panel)
+                            .stroke(egui::Stroke::new(1.0_f32, palette().border))
                             .rounding(10.0)
                             .inner_margin(vec2(10.0, 8.0))
                             .show(ui, |ui| {
@@ -4066,15 +4321,15 @@ impl DesktopApp {
                                     ui.label(
                                         RichText::new(format!("{similarity}%"))
                                             .strong()
-                                            .color(ACCENT),
+                                            .color(palette().accent),
                                     );
-                                    ui.label(RichText::new(index).size(10.0).color(MUTED_2));
+                                    ui.label(RichText::new(index).size(10.0).color(palette().muted_2));
                                 });
                                 if !title.is_empty() {
                                     ui.label(RichText::new(title).strong());
                                 }
                                 if !artist.is_empty() {
-                                    ui.label(RichText::new(artist).size(11.0).color(MUTED));
+                                    ui.label(RichText::new(artist).size(11.0).color(palette().muted));
                                 }
                                 if !source.is_empty() {
                                     ui.hyperlink_to(&source, &source);
@@ -4118,14 +4373,14 @@ impl DesktopApp {
                 ui.label(
                     RichText::new(format!("File: {filename}"))
                         .size(11.0)
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
                 ui.label(
                     RichText::new(
                         "Only this file is sent. Nothing else from your archive leaves this PC.",
                     )
                     .size(11.0)
-                    .color(MUTED_2),
+                    .color(palette().muted_2),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -4134,7 +4389,7 @@ impl DesktopApp {
                             egui::Button::new(
                                 RichText::new("Send file").strong().color(Color32::WHITE),
                             )
-                            .fill(ACCENT),
+                            .fill(palette().accent),
                         )
                         .clicked()
                     {
@@ -4176,12 +4431,12 @@ impl DesktopApp {
                     RichText::new("REORGANIZE")
                         .size(10.5)
                         .strong()
-                        .color(MUTED_2),
+                        .color(palette().muted_2),
                 );
                 ui.label(
                     RichText::new("Move every media file to the current folder template.")
                         .size(12.0)
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
                 if self.reorganize_confirm {
                     ui.horizontal(|ui| {
@@ -4190,7 +4445,7 @@ impl DesktopApp {
                                 egui::Button::new(
                                     RichText::new("Move files to the new layout").color(Color32::WHITE),
                                 )
-                                .fill(DANGER),
+                                .fill(palette().danger),
                             )
                             .clicked()
                         {
@@ -4221,7 +4476,7 @@ impl DesktopApp {
                     RichText::new("BULK RENAME")
                         .size(10.5)
                         .strong()
-                        .color(MUTED_2),
+                        .color(palette().muted_2),
                 );
                 field(ui, "Filename template", &mut self.rename_template);
                 ui.label(
@@ -4229,7 +4484,7 @@ impl DesktopApp {
                         "Tokens: {fandom} {artist} {title} {tag} {name} {ext} {filename} {year} {date} {type} {contentRating}",
                     )
                     .size(10.0)
-                    .color(MUTED_2),
+                    .color(palette().muted_2),
                 );
                 ui.horizontal(|ui| {
                     if ui.button("Preview").clicked() {
@@ -4257,11 +4512,11 @@ impl DesktopApp {
                     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                         for row in &self.rename_rows {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(&row.old_name).size(11.0).color(MUTED));
-                                ui.label(RichText::new("→").size(11.0).color(MUTED_2));
-                                ui.label(RichText::new(&row.new_name).size(11.0).color(ACCENT));
+                                ui.label(RichText::new(&row.old_name).size(11.0).color(palette().muted));
+                                ui.label(RichText::new("→").size(11.0).color(palette().muted_2));
+                                ui.label(RichText::new(&row.new_name).size(11.0).color(palette().accent));
                                 if let Some(error) = &row.error {
-                                    ui.colored_label(DANGER, error);
+                                    ui.colored_label(palette().danger, error);
                                 }
                             });
                         }
@@ -4324,7 +4579,7 @@ impl DesktopApp {
                                     ui.label(
                                         RichText::new("KEEP")
                                             .size(9.0)
-                                            .color(ACCENT_TEXT),
+                                            .color(palette().accent_text),
                                     );
                                 }
                             });
@@ -4546,11 +4801,11 @@ fn nav_row(
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                let color = if active { ACCENT_TEXT } else { MUTED };
+                let color = if active { palette().accent_text } else { palette().muted };
                 ui.label(RichText::new(label).size(13.5).color(color));
                 if let Some(count) = count {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(count.to_string()).size(10.0).color(MUTED_2));
+                        ui.label(RichText::new(count.to_string()).size(10.0).color(palette().muted_2));
                     });
                 }
             });
@@ -4565,11 +4820,11 @@ fn section_head(ui: &mut egui::Ui, label: &str, trailing: Option<&str>) {
             RichText::new(label)
                 .size(10.0)
                 .strong()
-                .color(MUTED_2),
+                .color(palette().muted_2),
         );
         if let Some(trailing) = trailing {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(trailing).size(12.0).color(MUTED_2));
+                ui.label(RichText::new(trailing).size(12.0).color(palette().muted_2));
             });
         }
     });
@@ -4585,7 +4840,7 @@ fn filter_row(
 ) -> bool {
     let response = egui::Frame::none()
         .fill(if active {
-            Color32::from_rgba_unmultiplied(0x7f, 0xe0, 0xc3, 22)
+            palette().accent_2_alpha(22)
         } else {
             Color32::TRANSPARENT
         })
@@ -4599,10 +4854,10 @@ fn filter_row(
                 ui.label(
                     RichText::new(truncate(name, 26))
                         .size(12.5)
-                        .color(if active { ACCENT_2 } else { MUTED }),
+                        .color(if active { palette().accent_2 } else { palette().muted }),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(count.to_string()).size(10.0).color(MUTED_2));
+                    ui.label(RichText::new(count.to_string()).size(10.0).color(palette().muted_2));
                 });
             });
         })
@@ -4612,7 +4867,7 @@ fn filter_row(
 
 fn footer_link(ui: &mut egui::Ui, label: &str) -> bool {
     ui.add(
-        egui::Button::new(RichText::new(label).size(13.0).color(MUTED))
+        egui::Button::new(RichText::new(label).size(13.0).color(palette().muted))
             .frame(false)
             .min_size(vec2(ui.available_width(), 26.0)),
     )
@@ -4624,7 +4879,7 @@ fn empty_hint(ui: &mut egui::Ui, text: &str) {
         RichText::new(text)
             .size(11.5)
             .italics()
-            .color(MUTED_2),
+            .color(palette().muted_2),
     );
 }
 
@@ -4639,8 +4894,8 @@ fn chip(ui: &mut egui::Ui, label: &str) -> bool {
         .inner_margin(vec2(10.0, 3.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(label).size(12.0).color(ACCENT_TEXT));
-                ui.label(RichText::new("×").size(14.0).color(ACCENT_TEXT));
+                ui.label(RichText::new(label).size(12.0).color(palette().accent_text));
+                ui.label(RichText::new("×").size(14.0).color(palette().accent_text));
             });
         })
         .response;
@@ -4649,11 +4904,11 @@ fn chip(ui: &mut egui::Ui, label: &str) -> bool {
 
 fn mini_tag(ui: &mut egui::Ui, tag: &str) {
     egui::Frame::none()
-        .fill(PANEL_2)
+        .fill(palette().panel_2)
         .rounding(9.0)
         .inner_margin(vec2(8.0, 4.0))
         .show(ui, |ui| {
-            ui.label(RichText::new(truncate(tag_name(tag), 18)).size(11.0).color(MUTED));
+            ui.label(RichText::new(truncate(tag_name(tag), 18)).size(11.0).color(palette().muted));
         });
 }
 
@@ -4668,7 +4923,7 @@ fn section_title(ui: &mut egui::Ui, text: &str) {
         RichText::new(text)
             .size(10.5)
             .strong()
-            .color(MUTED_2),
+            .color(palette().muted_2),
     );
     ui.add_space(2.0);
 }
@@ -4679,7 +4934,7 @@ fn field(ui: &mut egui::Ui, label: &str, value: &mut String) {
         RichText::new(label.to_uppercase())
             .size(10.0)
             .strong()
-            .color(MUTED),
+            .color(palette().muted),
     );
     ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
 }
@@ -4692,10 +4947,10 @@ fn content_rating_pills(ui: &mut egui::Ui, value: &mut String) {
                 RichText::new(option.to_uppercase())
                     .size(10.0)
                     .strong()
-                    .color(if on { Color32::WHITE } else { MUTED }),
+                    .color(if on { Color32::WHITE } else { palette().muted }),
             )
-            .fill(if on { rating_color(option) } else { BG })
-            .stroke(egui::Stroke::new(1.0_f32, BORDER));
+            .fill(if on { rating_color(option) } else { palette().bg })
+            .stroke(egui::Stroke::new(1.0_f32, palette().border));
             if ui.add(button).clicked() {
                 *value = option.to_string();
             }
@@ -4708,13 +4963,15 @@ fn content_rating_pills(ui: &mut egui::Ui, value: &mut String) {
 /* ------------------------------------------------------------------ */
 
 /// Tag-category colors from the README: artist pink, copyright purple,
-/// character green, general blue.
+/// character green, general blue. These are semantic and LOCKED: the palette
+/// carries the same values in both themes, so switching never changes them.
 fn category_color(category: &str) -> egui::Color32 {
+    let p = palette();
     match category {
-        "artist" => egui::Color32::from_rgb(0xF4, 0x8F, 0xB1),
-        "copyright" => egui::Color32::from_rgb(0xBA, 0x9C, 0xE8),
-        "character" => egui::Color32::from_rgb(0x8B, 0xD0, 0x8D),
-        _ => egui::Color32::from_rgb(0x7F, 0xB8, 0xEF),
+        "artist" => p.cat_artist,
+        "copyright" => p.cat_copyright,
+        "character" => p.cat_character,
+        _ => p.cat_general,
     }
 }
 
