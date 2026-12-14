@@ -136,6 +136,28 @@ fn parse_item_id_path(pathname: &str) -> Option<&str> {
     Some(rest)
 }
 
+/// DNS-rebinding guard: accept loopback names and IP literals only. A
+/// rebound attacker domain arrives as its own name in Host/Origin, while a
+/// direct visit is `localhost` or an IP.
+fn allowed_host(host: &str) -> bool {
+    let host = host.trim().to_lowercase();
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    name == "localhost" || name.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// A cross-site request carries the attacker's Origin; only our own
+/// loopback/IP origins (or `null`-less same-origin requests) are allowed.
+fn allowed_origin(origin: &str) -> bool {
+    match url::Url::parse(origin) {
+        Ok(parsed) => parsed.host_str().map(allowed_host).unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 /// Build the application router. Mirrors server.js L2773-2794.
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -206,6 +228,30 @@ async fn handle_request(
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
+
+    // CSRF / DNS-rebinding guard: browsers attach Host to every request and
+    // Origin to cross-origin writes. Loopback names and IP literals pass;
+    // attacker domain names do not.
+    let host_header = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let origin_header = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    if let Some(host) = &host_header {
+        if !allowed_host(host) {
+            return json_error(403, "Forbidden host");
+        }
+    }
+    if let Some(origin) = &origin_header {
+        if !allowed_origin(origin) {
+            return json_error(403, "Forbidden origin");
+        }
+    }
 
     // /api/* — dispatch, then flush any pending config write (L2778-2782).
     if pathname.starts_with("/api/") {

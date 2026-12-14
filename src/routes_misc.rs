@@ -1425,7 +1425,14 @@ pub async fn import_metadata(state: &AppState, _query: &Query, req: Request<Body
             kind: if is_video { "video" } else { "image" }.to_string(),
             hash: js_str(incoming.get("hash")),
             sourcePath: js_str(incoming.get("sourcePath")),
-            sourceUrl: js_str(incoming.get("sourceUrl")),
+            sourceUrl: {
+                let value = js_str(incoming.get("sourceUrl"));
+                if value.starts_with("http://") || value.starts_with("https://") {
+                    value
+                } else {
+                    String::new()
+                }
+            },
             sourceHandle: js_str(incoming.get("sourceHandle")),
             sourceAuthor: js_str(incoming.get("sourceAuthor")),
             sourceText: js_str(incoming.get("sourceText")),

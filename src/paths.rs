@@ -29,7 +29,9 @@ pub fn root() -> &'static Path {
             Err(_) => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
         let is_app_root = |dir: &Path| {
-            dir.join("config.json").is_file() || dir.join("public").is_dir()
+            // `public/index.html` is the real marker. A bare `public` directory
+            // is not enough: C:\Users\Public would otherwise hijack the root.
+            dir.join("config.json").is_file() || dir.join("public").join("index.html").is_file()
         };
         let mut dir = Some(start.as_path());
         while let Some(current) = dir {

@@ -25,6 +25,13 @@ function esc(value) {
   })[c]);
 }
 
+/* Escaping alone does not stop `javascript:` URLs, so only http(s) links are
+   ever put into an href. */
+function safeUrl(value) {
+  const url = String(value ?? '');
+  return /^https?:\/\//i.test(url) ? url : '';
+}
+
 function mediaUrl(storedPath) {
   return '/media/' + String(storedPath).split('/').map(encodeURIComponent).join('/');
 }
@@ -708,7 +715,7 @@ function openDetail(id) {
           <div class="field"><label>Content rating</label>
             <div class="detail-rating" id="dContentRating">
               ${['safe', 'suggestive', 'explicit'].map((r) => `<button type="button" data-r="${r}" class="${r === contentRating ? 'on' : ''}">${r}</button>`).join('')}
-            </div><input type="hidden" id="dContentRatingValue" value="${contentRating}"></div>
+            </div><input type="hidden" id="dContentRatingValue" value="${esc(contentRating)}"></div>
           <div class="field"><label>Rating</label>
             <div class="rating-input" id="dRating">
               ${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-star="${n}" class="${n <= item.rating ? 'on' : ''}">★</button>`).join('')}
@@ -724,9 +731,9 @@ function openDetail(id) {
               </label>`).join('') : '<span style="color:var(--muted-2);font-size:12px">No collections yet — create one in the sidebar.</span>'}
           </div>
 
-          ${item.sourceUrl ? `
+          ${safeUrl(item.sourceUrl) ? `
           <div class="detail-section-title">SOURCE</div>
-          <div class="info-line"><span>Link</span><a class="source-link" href="${esc(item.sourceUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(item.sourceUrl)}">${esc(String(item.sourceUrl).replace(/^https?:\/\//, '').slice(0, 56))} ↗</a></div>
+          <div class="info-line"><span>Link</span><a class="source-link" href="${esc(safeUrl(item.sourceUrl))}" target="_blank" rel="noopener noreferrer" title="${esc(item.sourceUrl)}">${esc(String(item.sourceUrl).replace(/^https?:\/\//, '').slice(0, 56))} ↗</a></div>
           ${item.sourceHandle ? `<div class="info-line"><span>Handle</span><span>@${esc(item.sourceHandle)}</span></div>` : ''}
           ${item.sourceAuthor ? `<div class="info-line"><span>Author</span><span>${esc(item.sourceAuthor)}</span></div>` : ''}
           ` : ''}
@@ -1557,7 +1564,7 @@ function openSourceResultsModal(item, data) {
         <div class="src-sub">
           ${r.artist ? `by ${esc(r.artist)} · ` : ''}${r.source ? `${esc(r.source)} · ` : ''}${r.index ? `${esc(r.index)}` : ''}
         </div>
-        ${r.extUrl ? `<a class="src-link" href="${esc(r.extUrl)}" target="_blank" rel="noopener noreferrer">Open source ↗</a>` : ''}
+        ${safeUrl(r.extUrl) ? `<a class="src-link" href="${esc(safeUrl(r.extUrl))}" target="_blank" rel="noopener noreferrer">Open source ↗</a>` : ''}
       </div>
     </div>`).join('');
   showModal(`

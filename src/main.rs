@@ -146,7 +146,10 @@ async fn run() -> Result<(), String> {
     };
 
     // Bind before announcing, like the Node listen callback (server.js L2800).
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+    // Bind loopback by default: the API has no authentication, so it must not
+    // be reachable from the network. `MOBILIS_HOST` opts into another address.
+    let host = std::env::var("MOBILIS_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port))
         .await
         .map_err(|e| e.to_string())?;
 
