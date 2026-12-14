@@ -38,12 +38,19 @@ For the browser/server mode, the full feature docs and search syntax are in
 
 ## What's in the window
 
+The window mirrors the browser dashboard's layout and palette: a 250-point
+sidebar, a top bar with search + toolbar, active-filter chips, a card grid (or
+list), and a right-hand details panel.
+
 | Region | Contents |
 |---|---|
-| Top bar | `MOBILIS` heading; **Search** single-line box (the "manifest", hint `artist:name tag:foo -fav:no`); live `matches / total items` count; **Rescan** button; **Sort** combo box. Second line shows a red error, a green status (`Loaded/Saved/Rescanned …`), or — when neither is set — `Files: <resolved archive root> • backend: json|sqlite`. |
-| Left sidebar | **Browse**, **Clear filter**, and two collapsible facet lists: **Series / Fandom (n)** and **Artists (n)**. Names come from distinct non-empty `item.fandom` / `item.artist` values, sorted alphabetically with occurrence counts. Clicking a facet selects it; clicking the same one again toggles it off. |
-| Center grid | Vertical scroll area with 144-point thumbnail cells, 1–8 columns depending on width, 12-point spacing. Each cell is an image button (or a `No thumbnail` + short-id placeholder), the title (falling back to the filename) and the artist. Clicking selects an item; the selected cell is highlighted. `No matching items.` when empty. |
-| Right details panel | Scrollable editor for the selected item: title heading; **Title**, **Artist**, **Fandom** text fields; **Content rating** combo (`safe` / `suggestive` / `explicit`); **Star rating** numeric field (commits only if it parses); **Favorite** checkbox; **Tags (comma separated)** multiline; **Note** multiline; **Source** fields URL, Handle, Author, Text, Path; the item id; and **Save**. These edits live in memory until Save. |
+| Left sidebar | Brand block (**✦ MOBILIS**, "tag-first, local-only"); browser nav rows **All media / Favorites / Images / Videos / Wiki** with live counts; then **Collections**, **Series / Copyright**, **Characters**, **Artists** and **General tags** filter lists with occurrence counts; footer **Duplicates** and **Settings** buttons plus the resolved archive folder. In the Wiki view the sidebar shows the wiki index (name, type, aliases, notes) and the selected entry's details/image instead. |
+| Top bar, first line | Search box (hint `char:sailor_moon artist:yume -rating:e "blue dress"`), a clear **×** button, **⟳ Rescan**, and the keyboard-shortcut hint. |
+| Top bar, toolbar line | Page title (`All media`, `Favorites`, `Images`, `Videos`, `Wiki · name`, or the collection name), `N items`, and on the right: star filter, content-rating filter, sort combo and the grid/list toggle. |
+| Active filters | Removable chips for every sidebar/quick filter (series, artist, collection, wiki, tag, favorite, rating, content, type, stars), like the browser's `.active-filters`. |
+| Center | Scrollable card grid (190-point cards: thumbnail, favorite/video/rating badges, title, artist • series, up to three mini tags, stars, quick-favorite) or a compact list view. Empty results show a centered empty state. |
+| Right details panel | Selected item's title and file line; content-rating pills; clickable 5-star rating + numeric field; Favorite checkbox; Title/Artist/Fandom fields; comma-separated tag editor with live colored category chips; Note; Source URL/Handle/Author/Text/Path; the stored file path; the item id; **📂 Show in folder** and a primary **Save** button. The **×** in the header closes it. |
+| Windows | **Duplicates** lists exact and near-duplicate groups from `media::find_duplicate_groups` (click a name to select it); **Settings** shows the archive root, backend and counts, and points at the browser dashboard for editing. |
 
 ## Search: how it maps to the real `search::filter_items`
 
@@ -51,20 +58,22 @@ For the browser/server mode, the full feature docs and search syntax are in
 `Query::parse` (URLSearchParams semantics: percent-decoding, `+` → space, first
 value wins). Because `Query::parse` decodes, the free text is form-encoded with
 `url::form_urlencoded::byte_serialize`, so `%`, `&`, `=` and `+` cannot corrupt
-the query. `filtered()` then calls `filter_items(&self.db, &query)` — the same
-pipeline the axum server uses — on every frame.
+the query. `compute_matches()` then calls `filter_items(&self.db, &query)` — the
+same pipeline the axum server uses — and the result is **cached**: it is only
+recomputed when the query fingerprint (or the archive revision) changes, not on
+every frame.
 
 | GUI control | Query key | Handling in `filter_items` |
 |---|---|---|
 | Search box | `q` | Tokenized by `tokenize_search`; tokens are ANDed (`tokens.iter().all`) |
 | Series facet | `fandom` | Exact `item.fandom` match (wiki alias expansion via `search_names`) |
 | Artist facet | `artist` | Exact `item.artist` match (same alias expansion) |
+| Collection | `collection` | Collection id membership |
+| Character / general tag | `q` (`char:` / `tag:` token) | Tag-category match / any-tag match |
+| Favorites / Images / Videos | `q` (`fav:yes`, `type:image`, `type:video`) | Same tokens as the browser's quick views |
+| Content rating | `contentRating` | Exact content rating |
+| Star filter | `minRating` | Minimum star rating |
 | Sort combo | `sort` | Stable sort at the tail of `filter_items` |
-
-The facet filter is ANDed with the `q` expression and the other parameter
-filters. `filter_items` also understands `tag`, `character`, `collection`,
-`fav=1`, `minRating`, `kind` and `contentRating`, but the native GUI does not
-expose widgets for those.
 
 ### `q` token syntax (from `src/search.rs`)
 
@@ -183,25 +192,45 @@ uses plain labels (Browse, Search, Details).
 | surfacing | Search results |
 | the manifest | The operator query bar (the Search box) |
 
+## Performance
+
+The window is a native Rust loop with no HTTP and no browser, and the hot paths
+are cached:
+
+- **Result list** (`matches`) is recomputed only when a fingerprint of the query
+  inputs (search text, facets, collection, wiki scope, quick filters, sort,
+  archive revision) changes. Typing in the search box re-runs the backend
+  pipeline once per change; scrolling and hovering do not.
+- **Facets** (series, artists, character/general tags, collections, wiki rows,
+  tag categories and nav counts) are rebuilt only when the archive changes
+  (load, Rescan, Save), not per frame.
+- **Thumbnails and wiki images** are decoded once per id into GPU textures and
+  reused; the caches are pruned on Rescan.
+- The grid takes the cached list out for the frame (`std::mem::take`) and puts
+  it back, so rendering can mutate the selected item without cloning every
+  record.
+
 ## Feature parity (browser UI only — future work)
 
-The native window can browse, facet-filter, search, sort, edit the selected
-item's fields, Save and Rescan. The following browser/server features are **not
-yet** in the native GUI:
+The native window can browse, facet-filter, search, sort, switch grid/list,
+edit the selected item's fields, Save, Rescan, show a file in Explorer, and
+inspect duplicates. The following browser/server features are **not yet** in
+the native GUI:
 
 - [ ] **Imports** — Add media / drag & drop, folder scan, Link (Twitter/X), URL
       / downloader imports
-- [ ] **Settings** — archive root, folder template, tag categories, duplicate
-      handling, JSON ↔ SQLite backend, SauceNAO key
+- [ ] **Settings editing** — archive root, folder template, tag categories,
+      duplicate handling, JSON ↔ SQLite backend, SauceNAO key (the window shows
+      them read-only)
 - [ ] **Bulk ops** — bulk mode: add/remove tags, set ratings, add to
       collections, delete entries
-- [ ] **Duplicates** — exact/near-duplicate groups and fingerprint scanning
+- [ ] **Duplicates scanning** — the report is shown, but "Fingerprint missing
+      images" is not wired up
 - [ ] **SauceNAO** — "Find source" reverse-image search
 - [ ] **Danbooru API** — the read-only `/danbooru/v1/posts.json` HTTP API exists
       only in server mode; desktop mode opens no port
 - [ ] **Collections / wiki editing** — collection CRUD and membership, wiki
-      pages with aliases, implications, links and galleries
-- [ ] **Media & file ops** — full-size image/video playback, Show in folder,
-      reorganize/rename, backup download and JSON/CSV export/import
-- [ ] **UI polish** — autocomplete/typeahead, star and content-rating/kind
-      filters, active-filter chips, grid/list toggle, keyboard navigation
+      page editing (aliases, implications, links)
+- [ ] **Media & file ops** — full-size image/video playback, reorganize/rename,
+      backup download and JSON/CSV export/import
+- [ ] **UI polish** — autocomplete/typeahead, tag suggestions in editors
