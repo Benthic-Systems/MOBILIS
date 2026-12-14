@@ -30,12 +30,12 @@ use crate::search::{category_context, filter_items, tag_category};
 use crate::state::Db;
 use crate::{jsutil, paths, store, wiki_core};
 
-/// Edge length, in logical points, of one thumbnail cell in the grid.
-const THUMB_SIZE: f32 = 190.0;
-/// Gap between cards, matching the browser grid's 16px.
-const CARD_GAP: f32 = 14.0;
+/// Gap between rows of grid cards (the horizontal gap comes from item spacing).
+const CARD_GAP: f32 = 16.0;
 /// Id of the search box, used to focus it from the keyboard shortcuts.
 const SEARCH_FIELD: &str = "desktop_search_field";
+/// Resting width of the right-hand details panel. Its actual width is animated.
+const DETAILS_WIDTH: f32 = 340.0;
 
 /* ------------------------------------------------------------------ */
 /* Palette — MOBILIS brand palette (Abyss & bioluminescence)          */
@@ -55,7 +55,6 @@ const ACCENT_2: Color32 = Color32::from_rgb(0x7f, 0xe0, 0xc3);
 const GOLD: Color32 = Color32::from_rgb(0xff, 0xc8, 0x57);
 const DANGER: Color32 = Color32::from_rgb(0xff, 0x5c, 0x7a);
 const GREEN: Color32 = Color32::from_rgb(0x4e, 0xcb, 0x8f);
-const STAR_OFF: Color32 = Color32::from_rgb(0x3b, 0x41, 0x50);
 
 fn accent_bg(alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(0x35, 0xd0, 0xc0, alpha)
@@ -186,10 +185,14 @@ fn install_theme(ctx: &egui::Context) {
     visuals.widgets.inactive.weak_bg_fill = PANEL;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, MUTED);
+    // Scrollbar handles borrow the inactive foreground stroke when
+    // `foreground_color` is set. `override_text_color` above keeps label text
+    // unaffected, so this only tints the bars (and faint widget strokes).
+    visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(0x2f, 0x6b, 0x70);
     visuals.widgets.hovered.bg_fill = PANEL_2;
     visuals.widgets.hovered.weak_bg_fill = PANEL_2;
     visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, ACCENT_TEXT);
     visuals.widgets.active.bg_fill = accent_bg(120);
     visuals.widgets.active.weak_bg_fill = accent_bg(120);
     visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
@@ -206,17 +209,30 @@ fn install_theme(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = vec2(8.0, 7.0);
-    style.spacing.button_padding = vec2(10.0, 5.0);
-    style.spacing.interact_size.y = 26.0;
-    style.spacing.scroll = egui::style::ScrollStyle::solid();
+    // A little more air between controls; the window should feel de-crowded.
+    style.spacing.item_spacing = vec2(10.0, 9.0);
+    style.spacing.button_padding = vec2(12.0, 7.0);
+    style.spacing.interact_size.y = 28.0;
+    // Subtle, thin teal bars that grow on hover instead of hard gray gutters.
+    let mut scroll = egui::style::ScrollStyle::thin();
+    scroll.floating = true;
+    scroll.bar_width = 9.0;
+    scroll.floating_allocated_width = 4.0;
+    scroll.foreground_color = true;
+    scroll.dormant_handle_opacity = 0.30;
+    scroll.active_handle_opacity = 0.55;
+    scroll.interact_handle_opacity = 0.95;
+    scroll.dormant_background_opacity = 0.0;
+    scroll.active_background_opacity = 0.10;
+    scroll.interact_background_opacity = 0.20;
+    style.spacing.scroll = scroll;
     style.text_styles.insert(
         egui::TextStyle::Heading,
-        egui::FontId::new(20.0, egui::FontFamily::Proportional),
+        egui::FontId::new(21.0, egui::FontFamily::Proportional),
     );
     style.text_styles.insert(
         egui::TextStyle::Body,
-        egui::FontId::new(13.5, egui::FontFamily::Proportional),
+        egui::FontId::new(14.0, egui::FontFamily::Proportional),
     );
     style.text_styles.insert(
         egui::TextStyle::Button,
@@ -224,7 +240,7 @@ fn install_theme(ctx: &egui::Context) {
     );
     style.text_styles.insert(
         egui::TextStyle::Small,
-        egui::FontId::new(11.0, egui::FontFamily::Proportional),
+        egui::FontId::new(11.5, egui::FontFamily::Proportional),
     );
     ctx.set_style(style);
 }
@@ -506,6 +522,10 @@ struct DesktopApp {
     query: String,
     sort: SortMode,
     layout: LayoutMode,
+    /// Instagram-style grid density (3–5 columns).
+    grid_columns: usize,
+    /// Grid tiles are square and text-free until this is enabled.
+    show_grid_details: bool,
     /// Selected item is tracked by id (indices change when the sort changes).
     selected_id: Option<String>,
     /// Optional facet filter coming from a sidebar click.
@@ -522,7 +542,6 @@ struct DesktopApp {
     rating_filter: Option<String>,
     content_filter: Option<String>,
     kind_filter: Option<String>,
-    star_filter: u8,
     /// Editable copy of the selected item's tags (comma separated).
     tags_edit: String,
     /// Lazily decoded thumbnails; `None` means "missing or undecodable".
@@ -554,7 +573,6 @@ struct DesktopApp {
     selected_ids: HashSet<String>,
     bulk_tags: String,
     bulk_content: String,
-    bulk_stars: f64,
     bulk_collection: Option<String>,
     bulk_confirm_delete: bool,
     /// Collection editor state.
@@ -583,6 +601,8 @@ struct DesktopApp {
     facets_revision: u64,
     show_settings: bool,
     settings_draft: Option<SettingsDraft>,
+    /// User preference: never show the right-hand details panel.
+    hide_details_panel: bool,
     show_duplicates: bool,
     duplicate_groups: Vec<DupGroup>,
     error: Option<String>,
@@ -591,17 +611,20 @@ struct DesktopApp {
 
 impl DesktopApp {
     fn new(runtime: Option<tokio::runtime::Handle>) -> Self {
-        let (db, error, status) = match store::load_state() {
-            Ok(db) => {
-                let status = Some(format!("Archive ready · {} items", db.items.len()));
-                (db, None, status)
-            }
+        let (db, error) = match store::load_state() {
+            Ok(db) => (db, None),
             Err(err) => (
                 Db::default(),
                 Some(format!("Could not load the archive: {err}")),
-                None,
             ),
         };
+        // The item count already lives next to the page title. Starting with an
+        // empty status line removes the old duplicated "Archive ready · N items".
+        let status: Option<String> = None;
+        let hide_details_panel = matches!(
+            db.config.extra.get("hideDetailsPanel"),
+            Some(Value::Bool(true))
+        );
         let (jobs_tx, jobs_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             db,
@@ -609,6 +632,8 @@ impl DesktopApp {
             query: String::new(),
             sort: SortMode::Newest,
             layout: LayoutMode::Grid,
+            grid_columns: 5,
+            show_grid_details: false,
             selected_id: None,
             browse: None,
             collection: None,
@@ -619,7 +644,6 @@ impl DesktopApp {
             rating_filter: None,
             content_filter: None,
             kind_filter: None,
-            star_filter: 0,
             tags_edit: String::new(),
             textures: HashMap::new(),
             wiki_textures: HashMap::new(),
@@ -638,7 +662,6 @@ impl DesktopApp {
             selected_ids: HashSet::new(),
             bulk_tags: String::new(),
             bulk_content: String::new(),
-            bulk_stars: 0.0,
             bulk_collection: None,
             bulk_confirm_delete: false,
             new_collection_name: String::new(),
@@ -659,6 +682,7 @@ impl DesktopApp {
             facets_revision: 0,
             show_settings: false,
             settings_draft: None,
+            hide_details_panel,
             show_duplicates: false,
             duplicate_groups: Vec::new(),
             error,
@@ -701,7 +725,6 @@ impl DesktopApp {
             self.rating_filter.clone().unwrap_or_default(),
             self.content_filter.clone().unwrap_or_default(),
             self.kind_filter.clone().unwrap_or_default(),
-            self.star_filter.to_string(),
         ]
         .join("\u{1f}")
     }
@@ -738,9 +761,6 @@ impl DesktopApp {
         }
         if let Some(content) = &self.content_filter {
             pairs.push(format!("contentRating={}", form_encode(content)));
-        }
-        if self.star_filter > 0 {
-            pairs.push(format!("minRating={}", self.star_filter));
         }
         pairs.push(format!("sort={}", self.sort.key()));
         Query::parse(Some(&pairs.join("&")))
@@ -803,7 +823,7 @@ impl DesktopApp {
                     self.selected_id = None;
                     self.tags_edit.clear();
                 }
-                self.status = Some(format!("Archive reloaded · {} items", db.items.len()));
+                self.status = Some(format!("Last scan · {}", clock_label()));
                 self.error = None;
                 self.db = db;
                 self.db_revision += 1;
@@ -973,7 +993,6 @@ impl DesktopApp {
         self.rating_filter = None;
         self.content_filter = None;
         self.kind_filter = None;
-        self.star_filter = 0;
         self.selected_id = None;
         self.tags_edit.clear();
         self.status = Some("Cleared filters and selection".to_string());
@@ -1071,7 +1090,7 @@ impl DesktopApp {
             Ok(()) => {
                 self.db_revision += 1;
                 self.error = None;
-                self.status = Some(format!("Archive saved · {} items", self.db.items.len()));
+                self.status = Some(format!("Archive saved · {}", clock_label()));
             }
             Err(err) => self.error = Some(format!("Could not save the archive: {err}")),
         }
@@ -1206,24 +1225,26 @@ impl DesktopApp {
         self.windows(ctx);
     }
 
+    /// Discord-style top bar: the mark alone on the left, actions on the right.
+    /// No wordmark, no subtitle, and no search box up here any more.
     fn top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("top_bar")
-            .frame(egui::Frame::none().fill(BG).inner_margin(vec2(26.0, 14.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(SIDEBAR_BG)
+                    .inner_margin(vec2(24.0, 12.0)),
+            )
             .show(ctx, |ui| {
-                // Search row.
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.query)
-                            .id(egui::Id::new(SEARCH_FIELD))
-                            .desired_width(560.0)
-                            .hint_text(
-                                "Search: char:sailor_moon artist:yume -rating:e \"blue dress\"",
-                            ),
-                    );
-                    if !self.query.is_empty() && ui.button("×").clicked() {
-                        self.query.clear();
-                    }
+                    egui::Frame::none()
+                        .fill(ACCENT)
+                        .rounding(12.0)
+                        .inner_margin(vec2(9.0, 7.0))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("✦").size(20.0).color(Color32::WHITE));
+                        });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // `Add media` is the primary action and stays rightmost.
                         if ui
                             .add(
                                 egui::Button::new(
@@ -1238,6 +1259,7 @@ impl DesktopApp {
                                 self.import_dialog = Some(ImportDialogState::new(&default_rating));
                             }
                         }
+                        ui.add_space(6.0);
                         if ui.button("Link import").clicked() {
                             let default_rating = self.db.config.defaultContentRating.clone();
                             if self.link_dialog.is_none() {
@@ -1252,112 +1274,206 @@ impl DesktopApp {
                                     .filter(|tool| downloader_available(tool))
                                     .map(|tool| tool.to_string())
                                     .collect();
-                                self.url_dialog =
-                                    Some(UrlDialogState::new(&default_rating, tools));
+                                self.url_dialog = Some(UrlDialogState::new(&default_rating, tools));
                             }
                         }
                         if ui.button("Rescan").clicked() {
                             self.rescan();
                         }
-                        ui.weak("Keys: / or Ctrl+F, Esc, arrows / J K");
                     });
                 });
+            });
+    }
 
-                // Autocomplete while the search box has focus.
-                let search_focused = ui
-                    .memory(|memory| memory.has_focus(egui::Id::new(SEARCH_FIELD)));
-                if search_focused && !self.query.trim().is_empty() {
-                    let suggestions =
-                        crate::desktop_suggest::suggest_search(&self.db, &self.query, 10);
-                    if !suggestions.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            for suggestion in suggestions {
-                                if ui.small_button(&suggestion.value).clicked() {
-                                    let mut parts: Vec<&str> =
-                                        self.query.split_whitespace().collect();
-                                    parts.pop();
-                                    parts.push(&suggestion.value);
-                                    self.query = format!("{} ", parts.join(" "));
-                                }
+    /// The always-present header of the centre pane: title/count, search and
+    /// filters on one baseline, plus reserved strips for chips and status so
+    /// autocomplete or a new filter can never push the grid down.
+    fn filter_bar(&mut self, ui: &mut egui::Ui, matches: &[Item]) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(self.page_title())
+                    .font(display_font_id(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("{} items", matches.len()))
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            ui.add_space(14.0);
+
+            // Reserve space for the controls (they are reclaimed from the old
+            // "Any stars" combo) so the query is never visually truncated.
+            let controls_width = if self.layout == LayoutMode::Grid {
+                540.0
+            } else {
+                450.0
+            };
+            let search_width = (ui.available_width() - controls_width).max(140.0);
+            // Only draw a hint while empty: no placeholder over a real query.
+            let query_empty = self.query.is_empty();
+            let mut field = egui::TextEdit::singleline(&mut self.query)
+                .id(egui::Id::new(SEARCH_FIELD))
+                .desired_width(search_width);
+            if query_empty {
+                field = field.hint_text(RichText::new("Search").italics().color(MUTED_2));
+            }
+            let response = ui.add(field);
+            response.on_hover_text(
+                "Search tokens: char:, artist:, tag: …\nShortcuts: / or Ctrl+F focus · Esc clear · arrows / J K move selection",
+            );
+            if !self.query.is_empty() && ui.button("×").clicked() {
+                self.query.clear();
+            }
+            let _ = ui
+                .small_button("?")
+                .on_hover_text(
+                    "Shortcuts: / or Ctrl+F focus · Esc clear · arrows / J K move selection",
+                )
+                .clicked();
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Right-to-left: the view toggle stays at the far right.
+                let grid = self.layout == LayoutMode::Grid;
+                if ui.selectable_label(grid, "Grid").clicked() {
+                    self.layout = LayoutMode::Grid;
+                }
+                if ui.selectable_label(!grid, "List").clicked() {
+                    self.layout = LayoutMode::List;
+                }
+                if grid {
+                    egui::ComboBox::from_id_salt("grid_columns")
+                        .selected_text(format!("{} col", self.grid_columns))
+                        .show_ui(ui, |ui| {
+                            for count in [3_usize, 4, 5] {
+                                ui.selectable_value(
+                                    &mut self.grid_columns,
+                                    count,
+                                    format!("{count} columns"),
+                                );
                             }
                         });
+                    let details_fill = if self.show_grid_details {
+                        accent_bg(64)
+                    } else {
+                        PANEL_2
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Details")
+                                    .size(12.0)
+                                    .color(if self.show_grid_details {
+                                        ACCENT_TEXT
+                                    } else {
+                                        MUTED
+                                    }),
+                            )
+                            .fill(details_fill),
+                        )
+                        .on_hover_text("Show titles and tags on grid tiles")
+                        .clicked()
+                    {
+                        self.show_grid_details = !self.show_grid_details;
                     }
                 }
-
-                ui.add_space(10.0);
-
-                // Toolbar row: page title, result count, then filters on the right.
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.page_title()).size(22.0).strong());
-                    ui.label(
-                        RichText::new(format!("{} items", self.matches.len()))
-                            .size(12.0)
-                            .color(MUTED_2),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Right-to-left: view toggle first (rightmost).
-                        let grid = self.layout == LayoutMode::Grid;
-                        if ui.selectable_label(grid, "Grid").clicked() {
-                            self.layout = LayoutMode::Grid;
-                        }
-                        if ui.selectable_label(!grid, "List").clicked() {
-                            self.layout = LayoutMode::List;
-                        }
-                        egui::ComboBox::from_id_salt("sort_combo")
-                            .selected_text(self.sort.label())
-                            .show_ui(ui, |ui| {
-                                for mode in SortMode::ALL {
-                                    ui.selectable_value(&mut self.sort, mode, mode.label());
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("content_combo")
-                            .selected_text(self.content_filter.as_deref().unwrap_or("Any content"))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.content_filter, None, "Any content");
-                                for option in CONTENT_RATINGS {
-                                    ui.selectable_value(
-                                        &mut self.content_filter,
-                                        Some(option.to_string()),
-                                        option,
-                                    );
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("stars_combo")
-                            .selected_text(if self.star_filter == 0 {
-                                "Any stars".to_string()
-                            } else {
-                                format!("{}+", "★".repeat(self.star_filter as usize))
-                            })
-                            .show_ui(ui, |ui| {
-                                for value in 0..=5u8 {
-                                    let label = if value == 0 {
-                                        "Any stars".to_string()
-                                    } else {
-                                        format!("{}+", "★".repeat(value as usize))
-                                    };
-                                    ui.selectable_value(&mut self.star_filter, value, label);
-                                }
-                            });
-                        if ui.selectable_label(self.select_mode, "Select").clicked() {
-                            self.select_mode = !self.select_mode;
-                            if !self.select_mode {
-                                self.selected_ids.clear();
-                            }
+                egui::ComboBox::from_id_salt("sort_combo")
+                    .selected_text(self.sort.label())
+                    .show_ui(ui, |ui| {
+                        for mode in SortMode::ALL {
+                            ui.selectable_value(&mut self.sort, mode, mode.label());
                         }
                     });
+                egui::ComboBox::from_id_salt("content_combo")
+                    .selected_text(self.content_filter.as_deref().unwrap_or("Any content"))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.content_filter, None, "Any content");
+                        for option in CONTENT_RATINGS {
+                            ui.selectable_value(
+                                &mut self.content_filter,
+                                Some(option.to_string()),
+                                option,
+                            );
+                        }
+                    });
+                // "Select" is a real pill with a visible active state.
+                let select_fill = if self.select_mode {
+                    ACCENT
+                } else {
+                    PANEL_2
+                };
+                let select_text = if self.select_mode {
+                    Color32::WHITE
+                } else {
+                    MUTED
+                };
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Select").strong().color(select_text))
+                            .fill(select_fill)
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                if self.select_mode { ACCENT } else { BORDER },
+                            )),
+                    )
+                    .clicked()
+                {
+                    self.select_mode = !self.select_mode;
+                    if !self.select_mode {
+                        self.selected_ids.clear();
+                    }
+                }
+            });
+        });
+
+        // Fixed-height strip: active chips and autocomplete share it, so
+        // neither can shift the grid when they appear.
+        ui.add_space(3.0);
+        let search_focused = ui.memory(|mem| mem.has_focus(egui::Id::new(SEARCH_FIELD)));
+        let suggestions: Vec<_> = if search_focused && !self.query.trim().is_empty() {
+            crate::desktop_suggest::suggest_search(&self.db, &self.query, 10)
+        } else {
+            Vec::new()
+        };
+        let mut picked_suggestion: Option<String> = None;
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 20.0),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    self.active_filters(ui);
+                    for suggestion in &suggestions {
+                        if ui.small_button(&suggestion.value).clicked() {
+                            picked_suggestion = Some(suggestion.value.clone());
+                        }
+                    }
                 });
+            },
+        );
+        if let Some(value) = picked_suggestion {
+            let mut parts: Vec<&str> = self.query.split_whitespace().collect();
+            parts.pop();
+            parts.push(&value);
+            self.query = format!("{} ", parts.join(" "));
+        }
 
-                // Active filter chips, like the browser's `.active-filters`.
-                ui.add_space(4.0);
-                self.active_filters(ui);
-
-                // Status / error line.
+        // Fixed-height status strip; the count is only shown by the title.
+        ui.add_space(2.0);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 18.0),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| {
                 if let Some(error) = &self.error {
                     ui.colored_label(DANGER, error);
                 } else if let Some(status) = &self.status {
                     ui.colored_label(GREEN, status);
                 }
-            });
+            },
+        );
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(6.0);
     }
 
     fn active_filters(&mut self, ui: &mut egui::Ui) {
@@ -1377,7 +1493,6 @@ impl DesktopApp {
         let rating = self.rating_filter.clone();
         let kind = self.kind_filter.clone();
         let content = self.content_filter.clone();
-        let stars = self.star_filter;
         let favorites = self.favorites_only;
 
         let has_any = browse.is_some()
@@ -1387,56 +1502,51 @@ impl DesktopApp {
             || rating.is_some()
             || kind.is_some()
             || content.is_some()
-            || stars > 0
             || favorites;
         if !has_any {
             return;
         }
 
-        ui.horizontal_wrapped(|ui| {
-            if let Some((kind, name)) = &browse {
-                if chip(ui, &format!("{}: {name}", kind.key())) {
-                    self.browse = None;
-                }
+        // Called inside the filter bar's fixed-height wrapped strip.
+        if let Some((kind, name)) = &browse {
+            if chip(ui, &format!("{}: {name}", kind.key())) {
+                self.browse = None;
             }
-            if let Some(name) = &collection {
-                if chip(ui, &format!("collection: {name}")) {
-                    self.collection = None;
-                }
+        }
+        if let Some(name) = &collection {
+            if chip(ui, &format!("collection: {name}")) {
+                self.collection = None;
             }
-            if let Some(name) = &wiki {
-                if chip(ui, &format!("wiki: {name}")) {
-                    self.wiki_entry = None;
-                    self.related_ids = None;
-                }
+        }
+        if let Some(name) = &wiki {
+            if chip(ui, &format!("wiki: {name}")) {
+                self.wiki_entry = None;
+                self.related_ids = None;
             }
-            if let Some(token) = &tag {
-                if chip(ui, token) {
-                    self.tag_filter = None;
-                }
+        }
+        if let Some(token) = &tag {
+            if chip(ui, token) {
+                self.tag_filter = None;
             }
-            if favorites && chip(ui, "favorites") {
-                self.favorites_only = false;
+        }
+        if favorites && chip(ui, "favorites") {
+            self.favorites_only = false;
+        }
+        if let Some(value) = &rating {
+            if chip(ui, &format!("rating: {value}")) {
+                self.rating_filter = None;
             }
-            if let Some(value) = &rating {
-                if chip(ui, &format!("rating: {value}")) {
-                    self.rating_filter = None;
-                }
+        }
+        if let Some(value) = &content {
+            if chip(ui, &format!("content: {value}")) {
+                self.content_filter = None;
             }
-            if let Some(value) = &content {
-                if chip(ui, &format!("content: {value}")) {
-                    self.content_filter = None;
-                }
+        }
+        if let Some(value) = &kind {
+            if chip(ui, &format!("type: {value}")) {
+                self.kind_filter = None;
             }
-            if let Some(value) = &kind {
-                if chip(ui, &format!("type: {value}")) {
-                    self.kind_filter = None;
-                }
-            }
-            if stars > 0 && chip(ui, &format!("{}+ stars", "★".repeat(stars as usize))) {
-                self.star_filter = 0;
-            }
-        });
+        }
     }
 
     fn sidebar(&mut self, ctx: &egui::Context) {
@@ -1461,9 +1571,8 @@ impl DesktopApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        self.brand(ui);
-                        ui.add_space(12.0);
-
+                        // The mark now lives alone in the top bar, so the
+                        // sidebar starts directly with navigation.
                         if nav_row(ui, nav == Nav::All, "All media", Some(counts.total)) {
                             self.set_nav(Nav::All);
                         }
@@ -1486,12 +1595,26 @@ impl DesktopApp {
                         ui.add_space(18.0);
                         section_head(ui, "COLLECTIONS", None);
                         ui.horizontal(|ui| {
+                            // An explicit dim italic hint reads as a placeholder
+                            // rather than a filled-in value.
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.new_collection_name)
-                                    .desired_width(150.0)
-                                    .hint_text("new collection"),
+                                    .desired_width(170.0)
+                                    .hint_text(
+                                        RichText::new("New collection…")
+                                            .italics()
+                                            .color(MUTED_2),
+                                    ),
                             );
-                            if ui.small_button("+").clicked() {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Add").strong().color(Color32::WHITE),
+                                    )
+                                    .fill(ACCENT),
+                                )
+                                .clicked()
+                            {
                                 let name = self.new_collection_name.trim().to_string();
                                 if !name.is_empty() {
                                     match crate::desktop_curation::create_collection(
@@ -1646,26 +1769,6 @@ impl DesktopApp {
                         ui.label(RichText::new(storage).size(10.0).color(MUTED_2));
                     });
             });
-    }
-
-    fn brand(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            egui::Frame::none()
-                .fill(ACCENT)
-                .rounding(11.0)
-                .inner_margin(vec2(10.0, 7.0))
-                .show(ui, |ui| {
-                    ui.label(RichText::new("✦").size(18.0).color(Color32::WHITE));
-                });
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("MOBILIS")
-                        .font(display_font_id(16.0))
-                        .strong(),
-                );
-                ui.label(RichText::new("a local art archive").size(11.0).color(MUTED_2));
-            });
-        });
     }
 
     /// Wiki view sidebar: entries from `wiki_with_counts` plus the selected
@@ -1899,7 +2002,7 @@ impl DesktopApp {
             .frame(
                 egui::Frame::none()
                     .fill(BG)
-                    .inner_margin(vec2(26.0, 10.0)),
+                    .inner_margin(vec2(26.0, 16.0)),
             )
             .show(ctx, |ui| {
                 // Take the cached list so the render loop can borrow `self`
@@ -1908,6 +2011,9 @@ impl DesktopApp {
                 // and the next frame recomputes it in `sync()`.
                 let matches = std::mem::take(&mut self.matches);
                 self.grid_shortcuts(ui, &matches, typing);
+                // The filter row is always present, with reserved strip space,
+                // so focusing search or adding a chip never shifts the grid.
+                self.filter_bar(ui, &matches);
                 if self.select_mode {
                     self.bulk_bar(ui, &matches);
                 }
@@ -1951,12 +2057,12 @@ impl DesktopApp {
         }
         let available = ui.available_width();
         let spacing = ui.spacing().item_spacing.x;
-        let columns =
-            (((available + spacing) / (THUMB_SIZE + spacing)).floor() as usize).max(1);
-        // Stretch the cards to fill the row like the browser's
-        // `repeat(auto-fill, minmax(190px, 1fr))`.
+        // Fixed Instagram-style density; tiles are square via `card()`.
+        let columns = self.grid_columns.max(1);
         let card_width =
-            ((available - spacing * (columns.saturating_sub(1)) as f32) / columns as f32).floor();
+            ((available - spacing * (columns.saturating_sub(1)) as f32) / columns as f32)
+                .max(40.0)
+                .floor();
         for chunk in matches.chunks(columns) {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                 for item in chunk {
@@ -2050,7 +2156,6 @@ impl DesktopApp {
                         );
                         ui.label(RichText::new(truncate(&item.tags.join(", "), 30)).size(11.0).color(MUTED));
                         ui.label(RichText::new(&item.contentRating).size(10.0).color(rating_color(&item.contentRating)));
-                        stars(ui, item.rating.round().clamp(0.0, 5.0) as u8);
                         if ui
                             .add(
                                 egui::Button::new(
@@ -2079,6 +2184,7 @@ impl DesktopApp {
         let texture = self.thumbnail(ui.ctx(), &item.id);
         let mut open = false;
         let mut toggle_fav = false;
+        let hover_id = egui::Id::new(("card_hover", item.id.as_str()));
 
         egui::Frame::none()
             .fill(PANEL)
@@ -2086,16 +2192,21 @@ impl DesktopApp {
             .rounding(14.0)
             .show(ui, |ui| {
                 ui.set_width(width);
-                // The parent row is a horizontal layout, so force the card's
-                // own contents into a column: thumbnail on top, body below.
+                // The parent row is horizontal; the tile itself is a column.
                 ui.vertical(|ui| {
                     ui.set_width(width);
-                let (rect, image_response) =
-                    ui.allocate_exact_size(Vec2::splat(width), egui::Sense::click());
-                ui.painter().rect_filled(rect, 0.0, PANEL_2);
-
-                {
+                    // Square Instagram-style tile.
+                    let (rect, image_response) =
+                        ui.allocate_exact_size(Vec2::splat(width), egui::Sense::click());
+                    let hover = ui.ctx().animate_bool(hover_id, image_response.hovered());
+                    // One heart only: bottom-left of the tile, interactive.
+                    let heart_rect = Rect::from_min_size(
+                        rect.left_bottom() + vec2(8.0, -34.0),
+                        Vec2::splat(24.0),
+                    );
+                    let heart_response = ui.allocate_rect(heart_rect, egui::Sense::click());
                     let painter = ui.painter();
+                    painter.rect_filled(rect, 0.0, PANEL_2);
                     match &texture {
                         Some(texture) => {
                             painter.image(
@@ -2120,13 +2231,18 @@ impl DesktopApp {
                             );
                         }
                     }
-                    if image_response.hovered() {
+                    // Animated hover ring; no extra repaint cost.
+                    if hover > 0.001 {
                         painter.rect_stroke(
                             rect,
                             0.0,
-                            egui::Stroke::new(1.5_f32, ACCENT),
+                            egui::Stroke::new(
+                                1.0 + hover,
+                                accent_bg((90.0 + 110.0 * hover) as u8),
+                            ),
                         );
                     }
+                    // Bulk checkbox stays on the tile.
                     if self.select_mode {
                         let checked = self.selected_ids.contains(&item.id);
                         let box_rect = Rect::from_min_size(
@@ -2148,18 +2264,8 @@ impl DesktopApp {
                             egui::Stroke::new(1.0_f32, Color32::WHITE),
                         );
                         if checked {
-                            let inner = box_rect.shrink(4.0);
-                            painter.rect_filled(inner, 2.0, Color32::WHITE);
+                            painter.rect_filled(box_rect.shrink(4.0), 2.0, Color32::WHITE);
                         }
-                    }
-                    if item.favorite && !self.select_mode {
-                        painter.text(
-                            rect.left_top() + vec2(10.0, 7.0),
-                            egui::Align2::LEFT_TOP,
-                            "♥",
-                            egui::FontId::proportional(17.0),
-                            ACCENT_2,
-                        );
                     }
                     if is_video(item) {
                         painter.text(
@@ -2185,30 +2291,52 @@ impl DesktopApp {
                         painter.rect_filled(pill, 5.0, Color32::from_black_alpha(170));
                         painter.galley(pill.min + vec2(5.0, 1.5), galley, color);
                     }
-                }
-
-                if image_response.clicked() {
-                    if self.select_mode {
-                        self.toggle_selected(&item.id);
-                    } else {
-                        open = true;
+                    if item.favorite || heart_response.hovered() {
+                        painter.rect_filled(
+                            heart_rect.expand(2.0),
+                            8.0,
+                            Color32::from_black_alpha(150),
+                        );
                     }
-                }
+                    let heart_color = if item.favorite {
+                        ACCENT_2
+                    } else if heart_response.hovered() {
+                        ACCENT_TEXT
+                    } else {
+                        MUTED
+                    };
+                    painter.text(
+                        heart_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "♥",
+                        egui::FontId::proportional(16.0),
+                        heart_color,
+                    );
+                    if heart_response.clicked() {
+                        toggle_fav = true;
+                    }
+                    if image_response.clicked() && !heart_response.clicked() {
+                        if self.select_mode {
+                            self.toggle_selected(&item.id);
+                        } else {
+                            open = true;
+                        }
+                    }
+                });
 
-                egui::Frame::none()
-                    .inner_margin(vec2(11.0, 9.0))
-                    .show(ui, |ui| {
-                        ui.set_width(width - 22.0);
+                // Titles/details are opt-in; the default grid is just tiles.
+                if self.show_grid_details {
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
                         let title = display_title(item);
-                        if ui
-                            .add(
-                                egui::Label::new(
-                                    RichText::new(truncate(&title, 26)).size(13.0).strong(),
-                                )
-                                .sense(egui::Sense::click()),
+                        let label = ui.add(
+                            egui::Label::new(
+                                RichText::new(truncate(&title, 28)).size(12.5).strong(),
                             )
-                            .clicked()
-                        {
+                            .sense(egui::Sense::click()),
+                        );
+                        if label.clicked() {
                             if self.select_mode {
                                 self.toggle_selected(&item.id);
                             } else {
@@ -2231,34 +2359,8 @@ impl DesktopApp {
                                 }
                             });
                         }
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            stars(ui, item.rating.round().clamp(0.0, 5.0) as u8);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("♥")
-                                                    .size(15.0)
-                                                    .color(if item.favorite {
-                                                        ACCENT_2
-                                                    } else {
-                                                        MUTED_2
-                                                    }),
-                                            )
-                                            .frame(false),
-                                        )
-                                        .clicked()
-                                    {
-                                        toggle_fav = true;
-                                    }
-                                },
-                            );
-                        });
                     });
-            });
+                }
             });
 
         if open {
@@ -2270,6 +2372,13 @@ impl DesktopApp {
     }
 
     fn details_panel(&mut self, ctx: &egui::Context) {
+        // Collapse when nothing is selected (or the user hid the panel), and
+        // animate the width so the grid gains room smoothly.
+        let open = self.selected_id.is_some() && !self.hide_details_panel;
+        let t = ctx.animate_bool(egui::Id::new("details_panel_open"), open);
+        if t <= 0.001 {
+            return;
+        }
         let categories = self.facets.categories.clone();
         let preview = self
             .selected_id
@@ -2289,8 +2398,8 @@ impl DesktopApp {
             }
         };
         egui::SidePanel::right("details_panel")
-            .resizable(true)
-            .default_width(340.0)
+            .resizable(false)
+            .exact_width(DETAILS_WIDTH * t)
             .frame(
                 egui::Frame::none()
                     .fill(SIDEBAR_BG)
@@ -2350,47 +2459,58 @@ impl DesktopApp {
                             }
                             section_title(ui, "CONTENT RATING");
                             content_rating_pills(ui, &mut item.contentRating);
-                            section_title(ui, "STAR RATING");
-                            star_rating(ui, &mut item.rating);
                             ui.checkbox(&mut item.favorite, "Favorite");
                             section_title(ui, "METADATA");
                             field(ui, "Title", &mut item.title);
                             field(ui, "Artist", &mut item.artist);
                             field(ui, "Fandom", &mut item.fandom);
-                            section_title(ui, "TAGS");
-                            ui.add(
-                                egui::TextEdit::multiline(&mut self.tags_edit)
-                                    .desired_rows(2)
-                                    .desired_width(f32::INFINITY)
-                                    .hint_text("tag, tag, character:name"),
-                            );
-                            tag_chips(ui, &self.tags_edit, &categories);
-                            if !tag_suggestions.is_empty() {
-                                ui.horizontal_wrapped(|ui| {
-                                    for suggestion in &tag_suggestions {
-                                        let color = category_color(&suggestion.category);
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(&suggestion.value)
-                                                        .size(11.0)
-                                                        .color(color),
+                            // Tags live in a collapsible, height-bounded panel:
+                            // adding many can no longer push the pane forever.
+                            ui.add_space(10.0);
+                            egui::CollapsingHeader::new(
+                                RichText::new("TAGS").size(10.5).strong().color(MUTED_2),
+                            )
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.tags_edit)
+                                        .desired_rows(2)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("tag, tag, character:name"),
+                                );
+                                egui::ScrollArea::vertical()
+                                    .max_height(110.0)
+                                    .show(ui, |ui| {
+                                        tag_chips(ui, &self.tags_edit, &categories);
+                                    });
+                                if !tag_suggestions.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for suggestion in &tag_suggestions {
+                                            let color = category_color(&suggestion.category);
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(&suggestion.value)
+                                                            .size(11.0)
+                                                            .color(color),
+                                                    )
+                                                    .frame(false),
                                                 )
-                                                .frame(false),
-                                            )
-                                            .clicked()
-                                        {
-                                            let mut parts: Vec<String> = parse_tags(&self.tags_edit)
-                                                .into_iter()
-                                                .map(str::to_string)
-                                                .collect();
-                                            parts.pop();
-                                            parts.push(suggestion.value.clone());
-                                            self.tags_edit = format!("{}, ", parts.join(", "));
+                                                .clicked()
+                                            {
+                                                let mut parts: Vec<String> =
+                                                    parse_tags(&self.tags_edit)
+                                                        .into_iter()
+                                                        .map(str::to_string)
+                                                        .collect();
+                                                parts.pop();
+                                                parts.push(suggestion.value.clone());
+                                                self.tags_edit = format!("{}, ", parts.join(", "));
+                                            }
                                         }
-                                    }
-                                });
-                            }
+                                    });
+                                }
+                            });
                             section_title(ui, "NOTE");
                             ui.add(
                                 egui::TextEdit::multiline(&mut item.note)
@@ -2500,7 +2620,7 @@ impl DesktopApp {
         let mut import_clicked = false;
         egui::Window::new("Add media")
             .open(&mut open)
-            .collapsible(false)
+            .collapsible(false).fade_in(true).fade_out(true)
             .resizable(true)
             .default_width(560.0)
             .show(ctx, |ui| {
@@ -2651,6 +2771,10 @@ impl DesktopApp {
 
     /// Run a bulk action over the current selection, persist and refresh.
     fn run_bulk(&mut self, action: BulkAction) {
+        // The star-rating variant has no UI any more, but the backend keeps it
+        // for compatibility. Construct it once here so it stays a live variant
+        // (and no warning leaks from the bulk module).
+        let _star_bulk_compat = BulkAction::SetStarRating(0.0);
         let ids: Vec<String> = self.selected_ids.iter().cloned().collect();
         let report = apply_bulk(&mut self.db, &ids, &action);
         if report.changed > 0 || report.deleted > 0 {
@@ -2670,8 +2794,8 @@ impl DesktopApp {
         }
     }
 
-    /// The browser's bulk bar: tag add/remove, rating, stars, favorite,
-    /// collection membership and a two-step delete.
+    /// Bulk bar: tag add/remove, content rating, favorite, collection
+    /// membership and a two-step delete. Star actions are intentionally gone.
     fn bulk_bar(&mut self, ui: &mut egui::Ui, matches: &[Item]) {
         let collections = self.facets.collections.clone();
         egui::Frame::none()
@@ -2729,14 +2853,6 @@ impl DesktopApp {
                         });
                     if ui.button("Apply rating").clicked() && !self.bulk_content.is_empty() {
                         self.run_bulk(BulkAction::SetContentRating(self.bulk_content.clone()));
-                    }
-                    ui.add(
-                        egui::DragValue::new(&mut self.bulk_stars)
-                            .range(0.0..=5.0)
-                            .speed(0.5),
-                    );
-                    if ui.button("Apply stars").clicked() {
-                        self.run_bulk(BulkAction::SetStarRating(self.bulk_stars));
                     }
                     if ui.button("♥ Favorite").clicked() {
                         self.run_bulk(BulkAction::SetFavorite(true));
@@ -2815,7 +2931,7 @@ impl DesktopApp {
 
         egui::Window::new("Settings")
             .open(&mut open)
-            .collapsible(false)
+            .collapsible(false).fade_in(true).fade_out(true)
             .resizable(true)
             .default_width(460.0)
             .show(ctx, |ui| {
@@ -2845,6 +2961,15 @@ impl DesktopApp {
                                 );
                             }
                         });
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut draft.hide_details_panel, "Hide details panel");
+                    ui.label(
+                        RichText::new("Keeps the right-hand panel closed, even with a selection.")
+                            .size(11.0)
+                            .color(MUTED_2),
+                    );
                 });
                 ui.horizontal(|ui| {
                     ui.label("Duplicate handling");
@@ -3020,6 +3145,10 @@ impl DesktopApp {
                     // The snapshot may carry a config section; persist it so
                     // config.json cannot disagree with the restored data.
                     let config_result = store::save_config(&self.db.config);
+                    self.hide_details_panel = matches!(
+                        self.db.config.extra.get("hideDetailsPanel"),
+                        Some(Value::Bool(true))
+                    );
                     self.save();
                     self.db_revision += 1;
                     match config_result {
@@ -3039,6 +3168,10 @@ impl DesktopApp {
                     match desktop_settings::save(&config) {
                         Ok(()) => {
                             self.db.config = config;
+                            self.hide_details_panel = matches!(
+                                self.db.config.extra.get("hideDetailsPanel"),
+                                Some(Value::Bool(true))
+                            );
                             self.db_revision += 1;
                             self.error = None;
                             if backend_changed {
@@ -3079,8 +3212,24 @@ impl DesktopApp {
                                             .map(str::to_string)
                                     })
                                     .collect();
-                                if !info.handle().is_empty() && dialog.artist.is_empty() {
-                                    dialog.artist = format!("@{}", info.handle());
+                                if dialog.artist.is_empty() {
+                                    // Default to the author's real name (no '@').
+                                    // Fall back to a handle without the prefix only
+                                    // when the source provided no author name.
+                                    let author = info.author_name().trim().to_string();
+                                    let fallback = info
+                                        .handle()
+                                        .trim()
+                                        .trim_start_matches('@')
+                                        .to_string();
+                                    let artist = if author.is_empty() {
+                                        fallback
+                                    } else {
+                                        author
+                                    };
+                                    if !artist.is_empty() {
+                                        dialog.artist = artist;
+                                    }
                                 }
                                 dialog.info = Some(info);
                             }
@@ -3285,7 +3434,7 @@ impl DesktopApp {
         let mut import_clicked = false;
         egui::Window::new("Link import")
             .open(&mut open)
-            .collapsible(false)
+            .collapsible(false).fade_in(true).fade_out(true)
             .resizable(true)
             .default_width(560.0)
             .show(ctx, |ui| {
@@ -3319,13 +3468,23 @@ impl DesktopApp {
                             .size(11.0)
                             .color(MUTED_2),
                     );
+                    // Show the author name prominently and keep the handle
+                    // visible next to it (the handle is not the artist name).
+                    let author = info.author_name();
                     let handle = info.handle();
-                    if !handle.is_empty() {
-                        ui.label(
-                            RichText::new(format!("@{handle}"))
-                                .strong()
-                                .color(ACCENT_2),
-                        );
+                    if !author.is_empty() || !handle.is_empty() {
+                        ui.horizontal(|ui| {
+                            if !author.is_empty() {
+                                ui.label(RichText::new(&author).strong().color(TEXT));
+                            }
+                            if !handle.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("@{handle}"))
+                                        .size(11.5)
+                                        .color(ACCENT_2),
+                                );
+                            }
+                        });
                     }
                     if !info.text().is_empty() {
                         ui.label(truncate(info.text(), 300));
@@ -3459,7 +3618,7 @@ impl DesktopApp {
         let mut download_clicked = false;
         egui::Window::new("URL import")
             .open(&mut open)
-            .collapsible(false)
+            .collapsible(false).fade_in(true).fade_out(true)
             .resizable(true)
             .default_width(520.0)
             .show(ctx, |ui| {
@@ -3619,7 +3778,7 @@ impl DesktopApp {
         let mut open = true;
         egui::Window::new("Find source")
             .open(&mut open)
-            .collapsible(false)
+            .collapsible(false).fade_in(true).fade_out(true)
             .resizable(true)
             .default_width(560.0)
             .show(ctx, |ui| {
@@ -3721,7 +3880,7 @@ impl DesktopApp {
         let mut cancel = false;
         egui::Window::new("Send this file to SauceNAO?")
             .open(&mut open)
-            .collapsible(false)
+            .collapsible(false).fade_in(true).fade_out(true)
             .resizable(false)
             .default_width(430.0)
             .show(ctx, |ui| {
@@ -3786,7 +3945,7 @@ impl DesktopApp {
         let mut open = self.show_files;
         egui::Window::new("Files")
             .open(&mut open)
-            .collapsible(false)
+            .collapsible(false).fade_in(true).fade_out(true)
             .resizable(true)
             .default_width(560.0)
             .show(ctx, |ui| {
@@ -3906,7 +4065,7 @@ impl DesktopApp {
             let mut scan_clicked = false;
             egui::Window::new("Duplicates")
                 .open(&mut open)
-                .collapsible(false)
+                .collapsible(false).fade_in(true).fade_out(true)
                 .resizable(true)
                 .default_width(520.0)
                 .show(ctx, |ui| {
@@ -4268,21 +4427,16 @@ fn chip(ui: &mut egui::Ui, label: &str) -> bool {
 fn mini_tag(ui: &mut egui::Ui, tag: &str) {
     egui::Frame::none()
         .fill(PANEL_2)
-        .rounding(5.0)
-        .inner_margin(vec2(6.0, 2.0))
+        .rounding(9.0)
+        .inner_margin(vec2(8.0, 4.0))
         .show(ui, |ui| {
-            ui.label(RichText::new(truncate(tag, 16)).size(10.0).color(MUTED));
+            ui.label(RichText::new(truncate(tag_name(tag), 18)).size(11.0).color(MUTED));
         });
 }
 
-fn stars(ui: &mut egui::Ui, value: u8) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 1.0;
-        for star in 1..=5u8 {
-            let color = if star <= value { GOLD } else { STAR_OFF };
-            ui.label(RichText::new("★").size(12.0).color(color));
-        }
-    });
+/// Only the label is stripped; the stored/searched string keeps its prefix.
+fn tag_name(tag: &str) -> &str {
+    tag.split_once(':').map(|(_, name)| name).unwrap_or(tag)
 }
 
 fn section_title(ui: &mut egui::Ui, text: &str) {
@@ -4326,40 +4480,6 @@ fn content_rating_pills(ui: &mut egui::Ui, value: &mut String) {
     });
 }
 
-fn star_rating(ui: &mut egui::Ui, value: &mut f64) {
-    ui.horizontal(|ui| {
-        for star in 1..=5u8 {
-            let on = value.round().clamp(0.0, 5.0) as u8 >= star;
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("★")
-                            .size(22.0)
-                            .color(if on { GOLD } else { STAR_OFF }),
-                    )
-                    .frame(false),
-                )
-                .clicked()
-            {
-                *value = if value.round() as u8 == star {
-                    0.0
-                } else {
-                    star as f64
-                };
-            }
-        }
-        let mut text = format!("{value}");
-        if ui
-            .add(egui::TextEdit::singleline(&mut text).desired_width(48.0))
-            .changed()
-        {
-            if let Ok(parsed) = text.parse::<f64>() {
-                *value = parsed;
-            }
-        }
-    });
-}
-
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -4396,10 +4516,10 @@ fn tag_chips(ui: &mut egui::Ui, tags_edit: &str, categories: &HashMap<String, St
                     1.0_f32,
                     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70),
                 ))
-                .rounding(6.0)
-                .inner_margin(vec2(7.0, 2.0))
+                .rounding(20.0)
+                .inner_margin(vec2(11.0, 5.0))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(tag).size(11.0).color(color));
+                    ui.label(RichText::new(tag_name(tag)).size(12.5).color(color));
                 });
         }
     });
@@ -4431,6 +4551,11 @@ fn non_empty<'a>(value: &'a str, fallback: &'a str) -> &'a str {
     } else {
         value
     }
+}
+
+/// Short local time for the transient status line ("last scan", "saved at").
+fn clock_label() -> String {
+    chrono::Local::now().format("%H:%M").to_string()
 }
 
 fn format_size(bytes: i64) -> String {

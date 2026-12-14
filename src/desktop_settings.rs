@@ -59,6 +59,11 @@ pub struct SettingsDraft {
     pub backend: String,
     /// Optional SauceNAO API key; empty means anonymous search.
     pub saucenao_api_key: String,
+    /// Native-UI-only preference: keep the right-hand details panel closed.
+    ///
+    /// Stored in the config's flattened `extra` map under `hideDetailsPanel`,
+    /// so the on-disk schema and every other key round-trip untouched.
+    pub hide_details_panel: bool,
 }
 
 impl SettingsDraft {
@@ -84,6 +89,10 @@ impl SettingsDraft {
             duplicate_handling,
             backend: config.backend.clone(),
             saucenao_api_key: config.saucenaoApiKey.clone(),
+            hide_details_panel: matches!(
+                config.extra.get("hideDetailsPanel"),
+                Some(Value::Bool(true))
+            ),
         }
     }
 
@@ -133,6 +142,9 @@ impl SettingsDraft {
         config.duplicateHandling = Value::String(self.duplicate_handling.clone());
         config.backend = self.backend.clone();
         config.saucenaoApiKey = self.saucenao_api_key.clone();
+        config
+            .extra
+            .insert("hideDetailsPanel".to_string(), Value::Bool(self.hide_details_panel));
         Ok(config)
     }
 }
