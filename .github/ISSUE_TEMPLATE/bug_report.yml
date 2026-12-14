@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in MOBILIS is not working as expected
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please redact personal archive paths, tags and media.
+        For security issues, use a private GitHub Security Advisory instead (see SECURITY.md).
+
+  - type: input
+    id: version
+    attributes:
+      label: MOBILIS version and environment
+      description: Version (e.g. 1.0.0), OS, and mode used (desktop app or --server).
+      placeholder: "1.0.0 / Windows 11 / desktop"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps to reproduce the problem.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / error output
+      description: Paste console output or error messages, redacting personal data.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and the troubleshooting docs.
+          required: false

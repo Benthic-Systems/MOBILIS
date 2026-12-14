@@ -4,14 +4,24 @@
 
 use std::path::Path;
 
+use chrono::TimeZone;
 use serde_json::{json, Value};
+use url::Url;
 
+use crate::danbooru::{
+    danbooru_post, danbooru_post_id, danbooru_rating, danbooru_tag_string, encode_component,
+};
+use crate::media::{
+    find_duplicate_groups, phash_distance, phash_hex_valid, phash_value,
+};
 use crate::models::{Collection, Config, Item, WikiEntry};
-use crate::paths::{from_stored_path, to_stored_path};
+use crate::paths::{from_stored_path, relative_path_for, safe_segment, to_stored_path, tokens_for};
+use crate::remote::{fxtwitter_link_info, media_url_for, parse_tweet_url};
 use crate::router::Query;
-use crate::search::filter_items;
+use crate::search::{category_context, filter_items, normalize_search_date};
 use crate::state::Db;
 use crate::stats::stats_from;
+use crate::store::{backup_name_re, parse_backup_stamp_ms};
 use crate::wiki_core::{find_wiki, wiki_key, wiki_with_counts};
 
 /* ------------------------------------------------------------------ */
@@ -673,4 +683,693 @@ fn to_stored_path_round_trips_and_escapes_are_refused() {
         Err("Path escapes archive root".to_string()),
         "a round-trip cannot reopen an escape"
     );
+}
+
+/* ------------------------------------------------------------------ */
+/* search: query operators, aliases and sub-parsers                   */
+/* ------------------------------------------------------------------ */
+
+#[test]
+fn filter_items_all_field_operator_aliases() {
+    let db = fixture_db();
+    // artist / artisttag (artist field or artist-category tag)
+    assert_eq!(id_set(&db, "q=artist:alice"), sv(&["i1", "i3"]));
+    assert_eq!(id_set(&db, "q=artisttag:alice"), sv(&["i1", "i3"]));
+    assert_eq!(id_set(&db, "q=artist:bob"), sv(&["i2"]));
+    // copyright family: series / fandom / copy / copyright (wiki alias resolves)
+    for key in ["series", "fandom", "copy", "copyright"] {
+        assert_eq!(
+            id_set(&db, &format!("q={key}:genshin")),
+            sv(&["i1", "i2"]),
+            "{key}: resolves the Genshin alias to the copyright tag"
+        );
+    }
+    assert_eq!(id_set(&db, "q=fandom:original"), sv(&["i3", "i4"]));
+    // character family: char / character, wiki alias + tagCategories override
+    assert_eq!(id_set(&db, "q=char:diana"), sv(&["i5"]));
+    assert_eq!(id_set(&db, "q=character:diana"), sv(&["i5"]));
+    assert_eq!(id_set(&db, "q=char:di"), sv(&["i5"]), "wiki alias");
+    assert_eq!(id_set(&db, "q=char:water"), sv(&["i3"]), "tagCategories override");
+    // general family: general / tag / tags
+    for key in ["general", "tag", "tags"] {
+        assert_eq!(id_set(&db, &format!("q={key}:sunset")), sv(&["i1", "i5"]));
+    }
+    // rating family: s/q/e plus long aliases
+    for key in ["rating", "contentrating"] {
+        assert_eq!(id_set(&db, &format!("q={key}:s")), sv(&["i1", "i4"]));
+        assert_eq!(id_set(&db, &format!("q={key}:safe")), sv(&["i1", "i4"]));
+        assert_eq!(id_set(&db, &format!("q={key}:q")), sv(&["i2", "i5"]));
+        assert_eq!(id_set(&db, &format!("q={key}:suggestive")), sv(&["i2", "i5"]));
+        assert_eq!(id_set(&db, &format!("q={key}:e")), sv(&["i3"]));
+        assert_eq!(id_set(&db, &format!("q={key}:explicit")), sv(&["i3"]));
+    }
+    // fav family: yes/true/1 vs no/false/0
+    for key in ["fav", "favorite"] {
+        for value in ["yes", "true", "1"] {
+            assert_eq!(
+                id_set(&db, &format!("q={key}:{value}")),
+                sv(&["i1", "i3", "i5"])
+            );
+        }
+        for value in ["no", "false", "0"] {
+            assert_eq!(id_set(&db, &format!("q={key}:{value}")), sv(&["i2", "i4"]));
+        }
+    }
+    // collection / pool, by id and by lowercased collection name
+    assert_eq!(id_set(&db, "q=collection:col1"), sv(&["i1", "i3"]));
+    assert_eq!(id_set(&db, "q=pool:col1"), sv(&["i1", "i3"]));
+    // name lookup is keyed by collection id, so a bare display name does not resolve
+    assert_eq!(id_set(&db, "q=collection:favorites"), Vec::<String>::new());
+    assert_eq!(id_set(&db, "q=pool:favorites"), Vec::<String>::new());
+    // source / src / handle search sourceUrl + sourceHandle (and sourceAuthor)
+    for key in ["source", "src", "handle"] {
+        assert_eq!(id_set(&db, &format!("q={key}:example.com")), sv(&["i2"]));
+        assert_eq!(id_set(&db, &format!("q={key}:@alice_art")), sv(&["i1"]));
+    }
+    // type matches kind or a mime substring
+    assert_eq!(id_set(&db, "q=type:image"), sv(&["i1", "i2", "i4", "i5"]));
+    assert_eq!(id_set(&db, "q=type:video"), sv(&["i3"]));
+    assert_eq!(id_set(&db, "q=type:mp4"), sv(&["i3"]));
+}
+
+#[test]
+fn filter_items_size_operators_and_units() {
+    let db = fixture_db();
+    // fixture sizes: i1=100, i2=3000, i3=5000, i4=50, i5=2000
+    assert_eq!(id_set(&db, "q=size:>=100"), sv(&["i1", "i2", "i3", "i5"]));
+    assert_eq!(id_set(&db, "q=size:>100"), sv(&["i2", "i3", "i5"]));
+    assert_eq!(id_set(&db, "q=size:<=100"), sv(&["i1", "i4"]));
+    assert_eq!(id_set(&db, "q=size:<100"), sv(&["i4"]));
+    assert_eq!(id_set(&db, "q=size:=3000"), sv(&["i2"]));
+    assert_eq!(id_set(&db, "q=size:3000"), sv(&["i2", "i3"]), "bare number is >=");
+    // 1024-based, case-insensitive units
+    assert_eq!(id_set(&db, "q=size:1kb"), sv(&["i2", "i3", "i5"]));
+    assert_eq!(id_set(&db, "q=size:>=2kb"), sv(&["i2", "i3"]), "2048 bytes");
+    assert_eq!(id_set(&db, "q=size:<=2KB"), sv(&["i1", "i4", "i5"]));
+    assert_eq!(id_set(&db, "q=size:>=1.5kb"), sv(&["i2", "i3", "i5"]), "1536 bytes");
+    assert_eq!(id_set(&db, "q=size:1mb"), Vec::<String>::new(), "no item >= 1 MiB");
+    assert_eq!(id_set(&db, "q=size:1gb"), Vec::<String>::new());
+    assert_eq!(id_set(&db, "q=size:1tb"), Vec::<String>::new());
+    // aliases
+    assert_eq!(id_set(&db, "q=filesize:>=100"), sv(&["i1", "i2", "i3", "i5"]));
+    assert_eq!(id_set(&db, "q=bytes:>4000"), sv(&["i3"]));
+    // malformed predicates match nothing
+    for value in ["10.", "abc", ">=1xb", ">=", "1.5.5mb", "-100"] {
+        assert_eq!(
+            id_set(&db, &format!("q=size:{value}")),
+            Vec::<String>::new(),
+            "size:{value}"
+        );
+    }
+}
+
+#[test]
+fn filter_items_date_boundaries_and_aliases() {
+    let db = fixture_db();
+    // addedAt: i3=2022-06-01, i5=2023-01-01, i1=2024-01-01, i2=2024-03-01, i4=2025-01-01
+    for key in ["after", "since"] {
+        assert_eq!(id_set(&db, &format!("q={key}:2024-01-01")), sv(&["i1", "i2", "i4"]));
+        assert_eq!(id_set(&db, &format!("q={key}:2024/01/01")), sv(&["i1", "i2", "i4"]));
+    }
+    for key in ["before", "until"] {
+        assert_eq!(
+            id_set(&db, &format!("q={key}:2024-01-01")),
+            sv(&["i1", "i3", "i5"]),
+            "i5 (2023-01-01) is also on or before the boundary"
+        );
+        assert_eq!(id_set(&db, &format!("q={key}:2022-06-01")), sv(&["i3"]));
+    }
+    // an impossible date matches nothing in either direction
+    assert_eq!(id_set(&db, "q=after:2023-02-29"), Vec::<String>::new());
+    assert_eq!(id_set(&db, "q=before:2023-02-29"), Vec::<String>::new());
+    // compact and 1-digit forms normalize the same way
+    assert_eq!(id_set(&db, "q=after:20240101"), sv(&["i1", "i2", "i4"]));
+    assert_eq!(id_set(&db, "q=since:2024-1-1"), sv(&["i1", "i2", "i4"]));
+}
+
+#[test]
+fn filter_items_malformed_unknown_and_negated_tokens() {
+    let db = fixture_db();
+    let all = sv(&["i1", "i2", "i3", "i4", "i5"]);
+    // unknown keys fall through to the free-text haystack using the value
+    assert_eq!(id_set(&db, "q=foobar:sunset"), sv(&["i1", "i5"]));
+    // a leading colon is not a key:value separator (colon > 0 guard)
+    assert_eq!(id_set(&db, "q=%3Asunset"), Vec::<String>::new());
+    // empty values match before negation, for every key kind
+    for query in ["q=artist:", "q=tag:", "q=size:", "q=unknown:"] {
+        assert_eq!(id_set(&db, query), all, "empty value in {query}");
+    }
+    // unterminated quote still produces a text token
+    assert_eq!(id_set(&db, "q=%22moonlit"), sv(&["i2"]));
+    // quoted key:value tokens, including negation
+    assert_eq!(id_set(&db, "q=%22rating:s%22"), sv(&["i1", "i4"]));
+    assert_eq!(id_set(&db, "q=-%22rating:s%22"), sv(&["i2", "i3", "i5"]));
+    // negation across key types
+    assert_eq!(id_set(&db, "q=-rating:s"), sv(&["i2", "i3", "i5"]));
+    assert_eq!(id_set(&db, "q=-type:video"), sv(&["i1", "i2", "i4", "i5"]));
+    assert_eq!(id_set(&db, "q=-collection:col1"), sv(&["i2", "i4", "i5"]));
+    assert_eq!(id_set(&db, "q=-source:example.com"), sv(&["i1", "i3", "i4", "i5"]));
+    assert_eq!(id_set(&db, "q=-size:%3E100+-fav:yes"), sv(&["i4"]));
+    // multiple tokens are ANDed
+    assert_eq!(id_set(&db, "q=artist:alice+rating:s"), sv(&["i1"]));
+}
+
+#[test]
+fn normalize_search_date_formats_leap_years_and_rollover() {
+    let cases: &[(&str, Option<&str>)] = &[
+        ("2024-01-01", Some("2024-01-01")),
+        ("2024/01/01", Some("2024-01-01")),
+        ("2024.01.01", Some("2024-01-01")),
+        ("20240101", Some("2024-01-01")),
+        ("2024-2-3", Some("2024-02-03")),
+        ("2024-1-1", Some("2024-01-01")),
+        ("2024-12", Some("2024-01-02")), // greedy month backtracks to 1/2
+        ("2024-02-29", Some("2024-02-29")),
+        ("2000-02-29", Some("2000-02-29")), // century leap year
+        ("0100-01-01", Some("0100-01-01")), // year 100 is the first that round-trips
+        (" 2024-01-01 ", Some("2024-01-01")),
+        ("2023-02-29", None), // non-leap year
+        ("1900-02-29", None), // century non-leap year
+        ("2024-02-30", None), // rollover is rejected
+        ("2024-13-01", None),
+        ("2024-00-10", None),
+        ("2024-01-00", None),
+        ("0099-01-01", None), // JS maps years 0-99 to 1900+ so it cannot round-trip
+        ("2024", None),
+        ("2024-01-011", None),
+        ("abcd-01-01", None),
+        ("", None),
+    ];
+    for (raw, expected) in cases {
+        assert_eq!(
+            normalize_search_date(raw).as_deref(),
+            *expected,
+            "normalize_search_date({raw:?})"
+        );
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* paths: template rendering + sanitization                           */
+/* ------------------------------------------------------------------ */
+
+#[test]
+fn safe_segment_sanitizes_separators_dots_reserved_and_length() {
+    assert_eq!(safe_segment("  Alice  ", "FB"), "Alice");
+    assert_eq!(safe_segment("a/b\\c:d", "FB"), "a_b_c_d");
+    assert_eq!(safe_segment("a<b>c\"d|e?f*g", "FB"), "a_b_c_d_e_f_g");
+    assert_eq!(safe_segment("a\u{0001}b\u{001f}c", "FB"), "a_b_c");
+    assert_eq!(safe_segment("..", "FB"), "FB");
+    assert_eq!(safe_segment(".", "FB"), "FB");
+    assert_eq!(safe_segment("   ", "FB"), "FB");
+    assert_eq!(safe_segment("", "FB"), "FB");
+    assert_eq!(safe_segment("file...", "FB"), "file");
+    assert_eq!(safe_segment("  a   b  ", "FB"), "a b", "whitespace runs collapse");
+    assert_eq!(safe_segment("\u{feff}hello", "FB"), "hello", "BOM is whitespace");
+    for reserved in ["CON", "con.txt", "PRN", "AUX", "NUL", "COM1", "com9.log", "LPT1", "lpt9"] {
+        assert_eq!(
+            safe_segment(reserved, "FB"),
+            format!("_{reserved}"),
+            "Windows device name {reserved}"
+        );
+    }
+    for not_reserved in ["CONSOLE", "COM0", "LPTX", "auxiliary"] {
+        assert_eq!(safe_segment(not_reserved, "FB"), not_reserved);
+    }
+    let long = "a".repeat(100);
+    assert_eq!(safe_segment(&long, "FB"), "a".repeat(90), "truncate to 90 chars");
+}
+
+#[test]
+fn tokens_for_derives_every_non_time_token() {
+    let cfg = Config {
+        defaultFandom: "Untagged".to_string(),
+        defaultArtist: "Unknown".to_string(),
+        defaultContentRating: "safe".to_string(),
+        ..Config::default()
+    };
+    let meta = json!({
+        "fandom": "Genshin Impact",
+        "artist": "Alice",
+        "title": "Sunset Sketch",
+        "tags": ["red_hair", "Alice", "Genshin Impact"],
+        "rating": 5,
+        "contentRating": "explicit"
+    });
+    let t = tokens_for(&meta, "My Photo.PNG", &cfg);
+    assert_eq!(t.filename, "My Photo.PNG");
+    assert_eq!(t.name, "My Photo");
+    assert_eq!(t.ext, "png");
+    assert_eq!(t.fandom, "Genshin Impact");
+    assert_eq!(t.artist, "Alice");
+    assert_eq!(t.title, "Sunset Sketch");
+    assert_eq!(t.tag, "red_hair");
+    assert_eq!(t.tags, "red_hair-Alice-Genshin Impact");
+    assert_eq!(t.rating, "5");
+    assert_eq!(t.content_rating, "explicit");
+    assert_eq!(t.kind, "Images");
+    // Time tokens are variable; only their shape is stable (no fixed date here).
+    assert_eq!(t.year.len(), 4);
+    assert_eq!(t.month.len(), 2);
+    assert_eq!(t.day.len(), 2);
+    assert_eq!(t.date.len(), 10);
+    assert_eq!(&t.date[4..5], "-");
+    assert_eq!(&t.date[7..8], "-");
+
+    let video = tokens_for(&json!({}), "clip.MP4", &cfg);
+    assert_eq!(video.ext, "mp4");
+    assert_eq!(video.kind, "Videos");
+    assert_eq!(video.filename, "clip.MP4");
+    assert_eq!(video.name, "clip");
+    assert_eq!(video.fandom, "Untagged", "empty fandom uses the configured fallback");
+    assert_eq!(video.artist, "Unknown");
+    assert_eq!(video.content_rating, "safe", "missing contentRating uses the default");
+    assert_eq!(video.rating, "0", "missing/falsy rating is 0");
+    assert_eq!(video.tag, "");
+    assert_eq!(video.tags, "");
+
+    let no_ext = tokens_for(&json!({}), "noext", &cfg);
+    assert_eq!(no_ext.ext, "bin");
+    assert_eq!(no_ext.filename, "noext");
+}
+
+#[test]
+fn relative_path_for_renders_templates_and_sanitizes_parts() {
+    let cfg = Config {
+        organizeTemplate: String::new(),
+        defaultFandom: "Untagged".to_string(),
+        defaultArtist: "Unknown".to_string(),
+        ..Config::default()
+    };
+    let meta = json!({
+        "fandom": "Genshin Impact",
+        "artist": "Alice",
+        "title": "Sunset Sketch",
+        "tags": ["red_hair", "Alice", "Genshin Impact"],
+        "rating": 5
+    });
+    assert_eq!(
+        relative_path_for(&meta, "My Photo.PNG", &cfg),
+        "Genshin Impact/Alice/My Photo.PNG",
+        "default template"
+    );
+
+    let custom = |template: &str| Config {
+        organizeTemplate: template.to_string(),
+        ..cfg.clone()
+    };
+    assert_eq!(
+        relative_path_for(&meta, "My Photo.PNG", &custom("{fandom}/{artist}/{title}/{tag}/{name}.{ext}")),
+        "Genshin Impact/Alice/Sunset Sketch/red_hair/My Photo.png"
+    );
+    assert_eq!(
+        relative_path_for(&meta, "My Photo.PNG", &custom("{fandom}/{name}")),
+        "Genshin Impact/My Photo.png",
+        "a missing extension on the last part is appended"
+    );
+    // unknown and unterminated tokens stay literal
+    assert_eq!(
+        relative_path_for(&meta, "My Photo.PNG", &custom("{bogus}/{fandom}/{filename}")),
+        "{bogus}/Genshin Impact/My Photo.PNG"
+    );
+    assert_eq!(
+        relative_path_for(&meta, "My Photo.PNG", &custom("{fandom/{filename}")),
+        "{fandom/My Photo.PNG"
+    );
+    // '..' parts are dropped and reserved device names are prefixed
+    assert_eq!(
+        relative_path_for(&meta, "My Photo.PNG", &custom("../{fandom}/../{filename}")),
+        "Genshin Impact/My Photo.PNG"
+    );
+    assert_eq!(
+        relative_path_for(&meta, "My Photo.PNG", &custom("CON/{filename}")),
+        "_CON/My Photo.PNG"
+    );
+    // every time token renders (format only; no fixed date asserted)
+    let dated = relative_path_for(&meta, "My Photo.PNG", &custom("{year}/{month}/{day}/{date}/{filename}"));
+    let parts: Vec<&str> = dated.split('/').collect();
+    assert_eq!(parts.len(), 5);
+    assert_eq!(parts[0].len(), 4);
+    assert_eq!(parts[1].len(), 2);
+    assert_eq!(parts[2].len(), 2);
+    assert_eq!(parts[3].len(), 10);
+    assert_eq!(parts[4], "My Photo.PNG");
+}
+
+/* ------------------------------------------------------------------ */
+/* media: phash helpers + duplicate groups                            */
+/* ------------------------------------------------------------------ */
+
+#[test]
+fn phash_hex_parsing_and_hamming_distance() {
+    assert!(phash_hex_valid("0123456789abcdef"));
+    assert!(phash_hex_valid("0000000000000000"));
+    assert!(!phash_hex_valid("0123456789ABCDEF"), "uppercase is invalid");
+    assert!(!phash_hex_valid("0123456789abcde"), "15 digits");
+    assert!(!phash_hex_valid("0123456789abcdef0"), "17 digits");
+    assert!(!phash_hex_valid("zzzzzzzzzzzzzzzz"));
+    assert!(!phash_hex_valid(""));
+
+    assert_eq!(phash_value("0123456789abcdef"), Some(0x0123_4567_89ab_cdef));
+    assert_eq!(phash_value("ffffffffffffffff"), Some(u64::MAX));
+    assert_eq!(phash_value("0000000000000000"), Some(0));
+    assert_eq!(phash_value("abcdef"), None);
+    assert_eq!(phash_value("0123456789ABCDEF"), None);
+
+    assert_eq!(phash_distance(0, 0), 0);
+    assert_eq!(phash_distance(0, u64::MAX), 64);
+    assert_eq!(phash_distance(u64::MAX, u64::MAX), 0);
+    assert_eq!(phash_distance(0x01, 0x11), 1);
+    assert_eq!(phash_distance(0xf0, 0x0f), 8, "boundary: still a near duplicate");
+    assert_eq!(phash_distance(0x1ff, 0), 9, "just over the near-duplicate threshold");
+}
+
+#[test]
+fn find_duplicate_groups_exact_hash_grouping_and_keep() {
+    let db = make_db_with(
+        vec![
+            item_json("d1", json!({"hash": "aaa", "size": 100, "width": 100, "height": 100, "addedAt": "2024-01-01T00:00:00.000Z"})),
+            item_json("d2", json!({"hash": "aaa", "size": 200, "width": 200, "height": 200, "addedAt": "2024-02-01T00:00:00.000Z"})),
+            item_json("d3", json!({"hash": "bbb", "size": 50})),
+            item_json("d4", json!({"hash": "aaa", "size": 300, "width": 300, "height": 300, "addedAt": "2024-03-01T00:00:00.000Z"})),
+            item_json("d5", json!({"hash": "", "size": 10})),
+        ],
+        Vec::new(),
+        Vec::new(),
+        json!({}),
+    );
+    let report = find_duplicate_groups(&db);
+    let exact = report["exact"].as_array().unwrap();
+    assert_eq!(exact.len(), 1, "only the 'aaa' hash has two or more members");
+    let group = &exact[0];
+    let members: Vec<&str> = group["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(members, vec!["d1", "d2", "d4"], "first-seen hash order");
+    assert_eq!(group["keepId"], json!("d4"));
+    assert_eq!(group["keepReason"], json!("largest file"));
+    assert_eq!(report["near"], json!([]), "no phashes -> no near groups");
+    assert_eq!(report["missing"], json!(5), "every image still lacks a fingerprint");
+}
+
+#[test]
+fn find_duplicate_groups_near_phashes_and_missing_count() {
+    let db = make_db_with(
+        vec![
+            item_json("n1", json!({"hash": "", "phash": "0000000000000000", "size": 10})),
+            item_json("n2", json!({"hash": "", "phash": "0000000000000001", "size": 20})),
+            item_json("n3", json!({"hash": "", "phash": "ffffffffffffff00", "size": 30})),
+            item_json("n4", json!({"hash": "", "phash": "ffffffffffffff01", "size": 40})),
+            item_json("n5", json!({"hash": "", "phash": "000000000000ffff", "size": 50})),
+            item_json("n6", json!({"hash": "", "size": 60})),
+        ],
+        Vec::new(),
+        Vec::new(),
+        json!({}),
+    );
+    let report = find_duplicate_groups(&db);
+    assert_eq!(report["exact"], json!([]));
+    let near = report["near"].as_array().unwrap();
+    assert_eq!(near.len(), 2, "two clusters; n5 is a singleton and n6 has no phash");
+    fn members(group: &Value) -> Vec<&str> {
+        group["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect()
+    }
+    assert_eq!(members(&near[0]), vec!["n1", "n2"]);
+    assert_eq!(near[0]["keepId"], json!("n2"));
+    assert_eq!(members(&near[1]), vec!["n3", "n4"]);
+    assert_eq!(near[1]["keepId"], json!("n4"));
+    assert_eq!(report["missing"], json!(1), "only n6 still needs a fingerprint");
+}
+
+/* ------------------------------------------------------------------ */
+/* store: backup naming (public helpers, no I/O)                      */
+/* ------------------------------------------------------------------ */
+
+#[test]
+fn backup_name_regex_accepts_only_timestamped_json_names() {
+    assert!(backup_name_re("archive-20240101-120000.json"));
+    assert!(backup_name_re("archive-20240229-235959.json"));
+    for bad in [
+        "archive-20240101-12000.json",
+        "archive-20240101-120000.txt",
+        "archive-2024-01-01-120000.json",
+        "backup-20240101-120000.json",
+        "archive-2024010a-120000.json",
+        "archive-20240101-12a000.json",
+        "archive-20240101-120000.json.bak",
+        "archive-20240101-120000.JSON",
+    ] {
+        assert!(!backup_name_re(bad), "reject {bad}");
+    }
+}
+
+#[test]
+fn parse_backup_stamp_ms_matches_local_calendar_and_rejects_bad_dates() {
+    let expected = |year, month, day, hour, minute, second| {
+        let naive = chrono::NaiveDate::from_ymd_opt(year, month, day)
+            .unwrap()
+            .and_hms_opt(hour, minute, second)
+            .unwrap();
+        chrono::Local
+            .from_local_datetime(&naive)
+            .single()
+            .unwrap()
+            .timestamp_millis()
+    };
+    assert_eq!(
+        parse_backup_stamp_ms("archive-20240101-120000.json"),
+        Some(expected(2024, 1, 1, 12, 0, 0))
+    );
+    assert_eq!(
+        parse_backup_stamp_ms("archive-20240229-235959.json"),
+        Some(expected(2024, 2, 29, 23, 59, 59))
+    );
+    assert_eq!(
+        parse_backup_stamp_ms("archive-20200101-000000.json"),
+        Some(expected(2020, 1, 1, 0, 0, 0))
+    );
+    assert_eq!(
+        parse_backup_stamp_ms("archive-20000229-120000.json"),
+        Some(expected(2000, 2, 29, 12, 0, 0)),
+        "2000 is a leap year"
+    );
+    assert_eq!(parse_backup_stamp_ms("archive-20240230-120000.json"), None);
+    assert_eq!(parse_backup_stamp_ms("archive-20230229-120000.json"), None);
+    assert_eq!(parse_backup_stamp_ms("archive-19000229-120000.json"), None);
+    assert_eq!(parse_backup_stamp_ms("not-a-backup.json"), None);
+}
+
+/* ------------------------------------------------------------------ */
+/* danbooru: stable ids + response shape                              */
+/* ------------------------------------------------------------------ */
+
+#[test]
+fn danbooru_post_id_is_a_stable_48bit_sha256_prefix() {
+    let item = Item::from_lossy(json!({"id": "i1"}));
+    assert_eq!(
+        danbooru_post_id(&item),
+        84_497_968_606_591.0,
+        "golden value for id 'i1' (SHA-256 4c d9 b7 67 2d 7f)"
+    );
+    let mut other = item.clone();
+    other.title = "changed".to_string();
+    assert_eq!(danbooru_post_id(&other), danbooru_post_id(&item), "id alone decides it");
+    assert_ne!(
+        danbooru_post_id(&Item::from_lossy(json!({"id": "i2"}))),
+        danbooru_post_id(&item)
+    );
+}
+
+#[test]
+fn danbooru_response_shape_tags_rating_and_files() {
+    let db = fixture_db();
+    let ctx = category_context(&db);
+    let item = &db.items[0]; // i1
+    let post = danbooru_post(&db, &ctx, item);
+    assert_eq!(post["id"], json!(danbooru_post_id(item)));
+    assert_eq!(post["tags"], json!("Alice Genshin_Impact red_hair sunset"));
+    assert_eq!(post["created_at"], json!("2024-01-01T00:00:00.000Z"));
+    assert_eq!(post["rating"], json!("s"));
+    assert_eq!(post["score"], json!(0));
+    assert_eq!(post["source"], json!(""));
+    assert_eq!(post["is_favorited"], json!(true));
+    assert_eq!(post["status"], json!("active"));
+    assert_eq!(post["change_seq"], json!(0));
+    assert_eq!(post["file_url"], json!("/media/Fandom/i1.png"));
+    assert_eq!(post["file"]["url"], json!("/media/Fandom/i1.png"));
+    assert_eq!(post["file"]["ext"], json!("png"));
+    assert_eq!(post["file"]["width"], json!(100));
+    assert_eq!(post["file"]["height"], json!(100));
+    assert_eq!(post["file"]["size"], json!(100));
+
+    assert_eq!(danbooru_rating("safe"), "s");
+    assert_eq!(danbooru_rating("suggestive"), "q");
+    assert_eq!(danbooru_rating("explicit"), "e");
+    assert_eq!(danbooru_rating(""), "s");
+    assert_eq!(danbooru_rating("bogus"), "s");
+
+    let video = Item::from_lossy(json!({
+        "id": "v1", "filename": "clip.mp4", "path": "Videos/clip.mp4", "contentRating": "explicit"
+    }));
+    let vpost = danbooru_post(&db, &ctx, &video);
+    assert_eq!(vpost["rating"], json!("e"));
+    assert_eq!(vpost["file"]["ext"], json!("mp4"));
+}
+
+#[test]
+fn danbooru_tag_string_orders_categories_dedups_and_encodes_urls() {
+    let db = fixture_db();
+    let ctx = category_context(&db);
+    let item = Item::from_lossy(json!({
+        "id": "x",
+        "filename": "a b.PNG",
+        "path": "Fandom/A B/c@d?.png",
+        "artist": "Alice",
+        "fandom": "Genshin Impact",
+        "tags": ["  red   hair ", "Alice", "Genshin Impact", "", "Di"]
+    }));
+    // artist -> copyright -> character (wiki alias "Di") -> general, whitespace collapsed
+    assert_eq!(
+        danbooru_tag_string(&db, &ctx, &item),
+        "Alice Genshin_Impact Di red_hair"
+    );
+    assert_eq!(encode_component("a b/c@d"), "a%20b%2Fc%40d");
+    assert_eq!(encode_component("azAZ09-_.!~*'()"), "azAZ09-_.!~*'()");
+    let post = danbooru_post(&db, &ctx, &item);
+    assert_eq!(post["file_url"], json!("/media/Fandom/A%20B/c%40d%3F.png"));
+    assert_eq!(post["file"]["ext"], json!("png"));
+}
+
+/* ------------------------------------------------------------------ */
+/* remote: link URL parsing + FxTwitter payload                       */
+/* ------------------------------------------------------------------ */
+
+#[test]
+fn parse_tweet_url_accepts_all_bases_aliases_and_short_links() {
+    let parse = |raw: &str| Url::parse(raw).ok().and_then(|url| parse_tweet_url(&url));
+    for host in [
+        "twitter.com",
+        "x.com",
+        "fxtwitter.com",
+        "fixupx.com",
+        "vxtwitter.com",
+        "fixvx.com",
+    ] {
+        assert!(
+            parse(&format!("https://{host}/Alice/status/1234567890")).is_some(),
+            "host {host}"
+        );
+        assert!(
+            parse(&format!("https://www.{host}/Alice/status/1234567890")).is_some(),
+            "www.{host}"
+        );
+        assert!(
+            parse(&format!("https://sub.{host}/Alice/status/1234567890")).is_some(),
+            "subdomain of {host}"
+        );
+    }
+    assert!(parse("https://X.com/Alice/statuses/123").is_some(), "statuses alias + case");
+    // short links deliberately have no host restriction (server.js parity);
+    // the short grammar is /i/<web|status>/<digits>
+    assert!(parse("https://example.org/i/web/98765").is_some());
+    assert!(parse("https://example.org/i/status/98765").is_some());
+    for bad in [
+        "https://youtube.com/Alice/status/123",
+        "https://x.com/Alice/status/abc",
+        "https://x.com/Alice/status/",
+        "https://x.com/",
+        "https://x.com/i/web/abc",
+        "https://example.org/i/web/status/",
+        "https://example.org/i/web/status/98765", // "status" is not the id segment
+        "https://x.com/Alice/retweet/123",
+    ] {
+        assert!(parse(bad).is_none(), "reject {bad}");
+    }
+}
+
+#[test]
+fn media_url_for_rewrites_twitter_name_param_only() {
+    assert_eq!(
+        media_url_for("https://pbs.twimg.com/media/abc?name=small&format=jpg"),
+        "https://pbs.twimg.com/media/abc?name=orig&format=jpg"
+    );
+    assert_eq!(
+        media_url_for("https://pbs.twimg.com/media/abc?format=jpg"),
+        "https://pbs.twimg.com/media/abc?format=jpg",
+        "no name param -> unchanged"
+    );
+    assert_eq!(
+        media_url_for("https://example.com/img?name=small"),
+        "https://example.com/img?name=small",
+        "other host -> unchanged"
+    );
+    assert_eq!(media_url_for("not a url"), "not a url");
+}
+
+#[test]
+fn fxtwitter_link_info_maps_photos_gifs_and_mp4_formats() {
+    let tweet =
+        parse_tweet_url(&Url::parse("https://x.com/Alice/status/1234567890").unwrap()).unwrap();
+    let payload = json!({
+        "author": {"screen_name": "realhandle", "name": "Real Name"},
+        "text": "hello world",
+        "created_at": "2024-01-01T00:00:00Z",
+        "media": {
+            "photos": [
+                {"url": "https://pbs.twimg.com/media/abc?name=small", "type": "photo",
+                 "width": 100, "height": 200, "altText": "a photo"},
+                {"url": "https://example.com/gif.gif", "type": "gif"}
+            ],
+            "all": [
+                {"url": "https://pbs.twimg.com/media/abc?name=small", "type": "photo"}
+            ],
+            "videos": [
+                {"url": "https://example.com/fallback.mov",
+                 "thumbnail_url": "https://example.com/thumb.jpg",
+                 "formats": [
+                     {"container": "m3u8", "url": "https://example.com/hls.m3u8"},
+                     {"container": "mp4", "url": "https://example.com/video.mp4"}
+                 ],
+                 "width": 640, "height": 360}
+            ]
+        }
+    });
+    let info = fxtwitter_link_info(&payload, &tweet);
+    assert_eq!(info.platform(), "twitter");
+    assert_eq!(info.source_url(), "https://x.com/Alice/status/1234567890");
+    assert_eq!(info.handle(), "realhandle", "payload author overrides the URL handle");
+    assert_eq!(info.author_name(), "Real Name");
+    assert_eq!(info.text(), "hello world");
+    assert_eq!(info.posted_at(), "2024-01-01T00:00:00Z");
+    assert_eq!(info.resolver(), "fxtwitter");
+
+    let images = info.images();
+    assert_eq!(images.len(), 3, "duplicate photo URL is deduped");
+    assert_eq!(images[0]["url"], json!("https://pbs.twimg.com/media/abc?name=orig"));
+    assert_eq!(images[0]["kind"], json!("image"));
+    assert_eq!(images[0]["thumb"], json!("https://pbs.twimg.com/media/abc?name=small"));
+    assert_eq!(images[0]["width"], json!(100));
+    assert_eq!(images[0]["alt"], json!("a photo"));
+    assert_eq!(images[1]["url"], json!("https://example.com/gif.gif"));
+    assert_eq!(images[1]["kind"], json!("image"));
+    assert_eq!(images[1]["alt"], json!(""));
+    assert_eq!(images[2]["url"], json!("https://example.com/video.mp4"), "mp4 format preferred");
+    assert_eq!(images[2]["kind"], json!("video"));
+    assert_eq!(images[2]["thumb"], json!("https://example.com/thumb.jpg"));
+    assert_eq!(images[2]["alt"], json!(""));
+
+    // no author/created_at: fall back to the handle from the URL
+    let bare = fxtwitter_link_info(&json!({"media": {"photos": []}}), &tweet);
+    assert_eq!(bare.handle(), "Alice");
+    assert_eq!(bare.author_name(), "");
+    assert_eq!(bare.posted_at(), "");
+    assert!(bare.images().is_empty());
 }

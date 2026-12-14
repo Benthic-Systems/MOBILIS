@@ -375,7 +375,7 @@ fn tokenize_search(input: &str) -> Vec<SearchToken> {
 /// years 0-99 can never match back (JS maps them to 1900+), month must be
 /// 1-12 and day within the leap-aware month length, otherwise the Date
 /// rolls over and the function returns null.
-fn normalize_search_date(value: &str) -> Option<String> {
+pub(crate) fn normalize_search_date(value: &str) -> Option<String> {
     let trimmed = js_trim(value);
     let chars: Vec<char> = trimmed.chars().collect();
     if chars.len() < 4 || !chars[..4].iter().all(|c| c.is_ascii_digit()) {

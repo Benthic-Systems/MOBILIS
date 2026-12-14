@@ -13,11 +13,12 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::http::items_to_csv;
-use crate::models::Item;
-use crate::paths::backup_dir;
+use crate::models::{config_from_raw, Item};
+use crate::paths::{backup_dir, resolve_archive_root};
 use crate::state::Db;
 use crate::store::{
-    adopt_raw_state, backup_name_re, parse_backup_stamp_ms, read_json_file, write_json,
+    adopt_raw_state, backup_name_re, parse_backup_stamp_ms, read_json_file, validate_stored_path,
+    write_json,
 };
 use crate::wiki_core::{find_wiki, wiki_key};
 
@@ -124,6 +125,17 @@ pub fn import_metadata(db: &mut Db, source: &Path) -> Result<usize, String> {
     // adopt_raw_state yields typed records in the same order as the raw arrays,
     // so the raw item values can be zipped back in for presence checks.
     let (items, collections, wiki) = adopt_raw_state(&raw);
+
+    // Refuse lossy or over-long stored paths before any record is touched.
+    // Metadata-only items (empty path) are allowed, but a U+FFFD placeholder
+    // or a path that cannot be opened on disk would otherwise become a
+    // permanent dangling entry (F8).
+    let root = resolve_archive_root(&db.config);
+    for item in &items {
+        if !item.path.is_empty() {
+            validate_stored_path(&root, &item.path)?;
+        }
+    }
 
     // Collections update by id, otherwise append.
     for incoming in collections {
@@ -270,4 +282,66 @@ pub fn save_backup_copy(name: &str, destination: &Path) -> Result<(), String> {
     fs::copy(&source, destination)
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// Restore a rolling backup into `db` — the missing counterpart of
+/// `save_backup_copy`. The name is validated exactly like the copy/download
+/// path (plain `archive-<stamp>.json`, still inside `backup_dir()`), then the
+/// snapshot is parsed and must be an object carrying at least one of the
+/// archive arrays; an unrelated JSON file can never be restored as an empty
+/// archive.
+///
+/// On success the in-memory items, collections and wiki are replaced in full
+/// (not merged), along with the optional `config` section written by newer
+/// backups. Older snapshots without `config` only replace the archive data.
+/// Media files are not touched; the caller persists the result through the
+/// normal save path (and must flush config, e.g. via `save_config`, when a
+/// restored config was adopted).
+pub fn restore_backup(name: &str, db: &mut Db) -> Result<(), String> {
+    if !backup_name_re(name) {
+        return Err("Invalid backup name".to_string());
+    }
+    let dir = backup_dir();
+    let source = dir.join(name);
+    if !source.is_file() {
+        return Err("Backup not found".to_string());
+    }
+    // Same defense in depth as save_backup_copy: the canonical file must stay
+    // under the backup directory.
+    if let (Ok(root), Ok(file)) = (fs::canonicalize(&dir), fs::canonicalize(&source)) {
+        if !file.starts_with(&root) {
+            return Err("Invalid backup name".to_string());
+        }
+    }
+    let raw =
+        read_json_file(&source).ok_or_else(|| "Backup file is not valid JSON".to_string())?;
+    let object = raw
+        .as_object()
+        .ok_or_else(|| "Backup snapshot is not an object".to_string())?;
+    if !["items", "collections", "wiki"]
+        .iter()
+        .any(|key| object.get(*key).map(|v| v.is_array()).unwrap_or(false))
+    {
+        return Err("Backup snapshot has no archive data".to_string());
+    }
+
+    let (items, collections, wiki) = adopt_raw_state(&raw);
+    let restored_config = object
+        .get("config")
+        .filter(|value| value.is_object())
+        .map(config_from_raw);
+    let root = resolve_archive_root(restored_config.as_ref().unwrap_or(&db.config));
+    for item in &items {
+        if !item.path.is_empty() {
+            validate_stored_path(&root, &item.path)?;
+        }
+    }
+
+    db.items = items;
+    db.collections = collections;
+    db.wiki = wiki;
+    if let Some(config) = restored_config {
+        db.config = config;
+    }
+    Ok(())
 }

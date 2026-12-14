@@ -42,6 +42,134 @@ mod tests;
 
 use crate::state::AppState;
 
+/// Cross-process single-instance guard, held for the whole of `main`.
+///
+/// Windows uses a named mutex rather than a lock file: the OS releases it even
+/// when the process crashes, so a stale lock can never brick the app. A second
+/// process gets `ERROR_ALREADY_EXISTS` and exits with a clear message. Other
+/// platforms use a PID lock file under `data/` that a later start treats as
+/// stale once that PID is gone.
+struct InstanceGuard {
+    #[cfg(target_os = "windows")]
+    handle: isize,
+    #[cfg(not(target_os = "windows"))]
+    lock_path: Option<std::path::PathBuf>,
+}
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        // SAFETY: `handle` is the owned mutex handle from CreateMutexW; closing
+        // it on normal exit is paired with the OS closing it on abnormal exit.
+        unsafe {
+            CloseHandle(self.handle);
+        }
+        #[cfg(not(target_os = "windows"))]
+        if let Some(path) = self.lock_path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+extern "system" {
+    fn CreateMutexW(attributes: *const u8, initial_owner: i32, name: *const u16) -> isize;
+    fn GetLastError() -> u32;
+    fn SetLastError(code: u32);
+    fn CloseHandle(handle: isize) -> i32;
+    fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, flags: u32) -> i32;
+}
+
+fn acquire_instance_guard() -> Result<InstanceGuard, String> {
+    #[cfg(target_os = "windows")]
+    {
+        const ERROR_ALREADY_EXISTS: u32 = 183;
+        let name: Vec<u16> = "MOBILIS_SINGLE_INSTANCE\0".encode_utf16().collect();
+        // SAFETY: the name is a valid null-terminated UTF-16 string and the
+        // security attributes pointer is null (default descriptor). The handle
+        // is owned by InstanceGuard and closed on drop or by the OS on exit.
+        unsafe {
+            SetLastError(0);
+            let handle = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
+            if handle == 0 {
+                return Err(format!(
+                    "Could not create the single-instance lock (Win32 error {})",
+                    GetLastError()
+                ));
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(handle);
+                return Err("MOBILIS is already running".to_string());
+            }
+            Ok(InstanceGuard { handle })
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::fs::{self, OpenOptions};
+        use std::io::Write;
+
+        let path = crate::paths::data_dir().join("mobilis.lock");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                if pid != std::process::id() && pid_alive(pid) {
+                    return Err("MOBILIS is already running".to_string());
+                }
+            }
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        write!(file, "{}", std::process::id()).map_err(|e| e.to_string())?;
+        Ok(InstanceGuard {
+            lock_path: Some(path),
+        })
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+}
+
+/// Print the failure everywhere; the windowed desktop build also needs a
+/// visible dialog because it has no console to read stderr from.
+fn show_startup_error(server: bool, message: &str) {
+    #[cfg(not(target_os = "windows"))]
+    let _ = server;
+    eprintln!("Failed to start: {}", message);
+    #[cfg(target_os = "windows")]
+    if !server {
+        let text: Vec<u16> = format!("{}\0", message.replace('\n', " "))
+            .encode_utf16()
+            .collect();
+        let caption: Vec<u16> = "MOBILIS\0".encode_utf16().collect();
+        // SAFETY: both buffers are null-terminated UTF-16 and a null owner is
+        // valid; the call only displays a modal message box.
+        unsafe {
+            MessageBoxW(0, text.as_ptr(), caption.as_ptr(), 0x10);
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     // The native egui window is the default: double-clicking the exe opens it.
@@ -49,6 +177,17 @@ async fn main() {
     // and `--desktop` / `--gui` are still accepted as explicit no-ops.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let server = args.iter().any(|arg| arg == "--server");
+
+    // Both modes share one archive, so only one process may run at a time.
+    // The guard is released when main returns (or by the OS on a crash).
+    let _instance = match acquire_instance_guard() {
+        Ok(guard) => guard,
+        Err(error) => {
+            show_startup_error(server, &error);
+            std::process::exit(1);
+        }
+    };
+
     if !server {
         // Debug builds keep the console subsystem, so a double-click can still
         // flash a console; hide it (release builds have no console at all).

@@ -286,12 +286,12 @@ pub fn queue_thumbs(state: &AppState, items: &[Item]) {
 /* ------------------------------------------------------------------ */
 
 /// PHASH_RE = /^[0-9a-f]{16}$/ (server.js L1446), hand-rolled without regex.
-fn phash_hex_valid(s: &str) -> bool {
+pub(crate) fn phash_hex_valid(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// phashBytes + the hex parse in server.js: a valid 16-digit dHash as 64 bits.
-fn phash_value(hex: &str) -> Option<u64> {
+pub(crate) fn phash_value(hex: &str) -> Option<u64> {
     if !phash_hex_valid(hex) {
         return None;
     }
@@ -300,7 +300,7 @@ fn phash_value(hex: &str) -> Option<u64> {
 
 /// phashDistance from server.js L1516-1520: Hamming distance between two
 /// 64-bit dHashes (its byte-popcount table is equivalent to u64 XOR popcount).
-fn phash_distance(a: u64, b: u64) -> u32 {
+pub(crate) fn phash_distance(a: u64, b: u64) -> u32 {
     (a ^ b).count_ones()
 }
 

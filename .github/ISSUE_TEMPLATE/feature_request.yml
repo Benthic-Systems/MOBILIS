@@ -1,0 +1,61 @@
+name: Feature request
+description: Suggest an improvement or new capability for MOBILIS
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        MOBILIS is a single-user, local app. Please keep proposals compatible
+        with that: no account, cloud service or always-on network requirement.
+
+  - type: input
+    id: version
+    attributes:
+      label: MOBILIS version and mode
+      description: Version (e.g. 1.0.0) and where the feature belongs.
+      placeholder: "1.0.0 / desktop"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you trying to do, and what currently gets in the way?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What would you like MOBILIS to do? Include expected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: current
+    attributes:
+      label: Current behavior (if reporting a limitation)
+      description: What happens today, and any logs or error output. Redact personal data.
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Where should this apply?
+      options:
+        - label: Native desktop app
+          required: false
+        - label: Browser dashboard (--server)
+          required: false

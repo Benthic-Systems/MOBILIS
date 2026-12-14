@@ -1068,7 +1068,7 @@ fn scan_meta_attrs(tag: &str) -> Vec<(MetaAttrKind, String, usize, usize)> {
 }
 
 /// mediaUrlFor from server.js L1101-1107.
-fn media_url_for(url: &str) -> String {
+pub(crate) fn media_url_for(url: &str) -> String {
     match Url::parse(url) {
         Ok(mut parsed) => {
             if parsed.host_str() == Some("pbs.twimg.com") {
@@ -1375,7 +1375,7 @@ async fn scrape_page(url: Option<Url>) -> Result<LinkInfo, AppError> {
 }
 
 /// fxtwitter payload branch of resolveLink (server.js L1166-1196).
-fn fxtwitter_link_info(payload: &Value, tweet: &TweetRef) -> LinkInfo {
+pub(crate) fn fxtwitter_link_info(payload: &Value, tweet: &TweetRef) -> LinkInfo {
     let media = payload.get("media").filter(|value| js_bool(value)).cloned().unwrap_or(Value::Object(Map::new()));
     let mut entries: Vec<Value> = Vec::new();
     for source in ["photos", "all"] {

@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use chrono::{Datelike, Local, Timelike, TimeZone};
 use rusqlite::{params, Connection};
@@ -194,6 +195,54 @@ pub fn state_payload(items: &[Item], collections: &[Collection], wiki: &[WikiEnt
     Value::Object(map)
 }
 
+/* ------------------------------------------------------------------ */
+/* Path validation (F8)                                               */
+/* ------------------------------------------------------------------ */
+
+/// Windows MAX_PATH counts UTF-16 code units including the terminating NUL.
+/// This build does not use `\\?\` extended-length paths, so the final absolute
+/// path must stay under 260 units; one is reserved for the NUL.
+pub const MAX_FINAL_PATH_UNITS: usize = 259;
+
+/// The placeholder `OsStr::to_string_lossy` emits for a non-UTF-8 byte.
+const LOSSY_MARKER: char = '\u{FFFD}';
+
+fn path_units(path: &Path) -> usize {
+    // The archive root comes from the UTF-8 config and stored paths are UTF-8
+    // strings, so UTF-16 units are the conservative measure for MAX_PATH.
+    path.to_string_lossy().encode_utf16().count()
+}
+
+/// Validate a stored relative path before it is written into the archive:
+/// reject a lossy (non-UTF-8) name, an escape from the root, or a final path
+/// longer than MAX_PATH. Without this a rendered path can be stored happily
+/// and then fail to open on every later import/thumbnail/restore.
+pub fn validate_stored_path(root: &Path, stored: &str) -> Result<(), String> {
+    if stored.is_empty() {
+        return Err("Media path is empty".to_string());
+    }
+    if stored.contains(LOSSY_MARKER) {
+        return Err("Media path contains a non-UTF-8 file name".to_string());
+    }
+    let full = from_stored_path(root, stored)?; // also rejects '..' escapes and colons
+    let units = path_units(&full);
+    if units > MAX_FINAL_PATH_UNITS {
+        return Err(format!(
+            "Media path is too long ({units} characters, limit {MAX_FINAL_PATH_UNITS}); shorten the organize template or archive root"
+        ));
+    }
+    Ok(())
+}
+
+/// Convert a directory-entry file name to a stored string without silently
+/// substituting U+FFFD for non-UTF-8 bytes. Callers that index media by name
+/// should use this instead of `to_string_lossy()`.
+pub fn file_name_to_string(name: &std::ffi::OsStr) -> Result<String, String> {
+    name.to_str().map(str::to_string).ok_or_else(|| {
+        "File name is not valid UTF-8; rename it before importing".to_string()
+    })
+}
+
 /// openDatabase from server.js: open (creating) archive.db and make sure the
 /// three tables exist.
 pub fn open_database() -> Result<Connection, String> {
@@ -202,6 +251,17 @@ pub fn open_database() -> Result<Connection, String> {
         let _ = fs::create_dir_all(parent);
     }
     let conn = Connection::open(&path).map_err(|e| e.to_string())?;
+    // Each save opens a fresh connection and replaces every row. WAL lets a
+    // reader proceed while a writer is active, and the busy timeout absorbs
+    // short contention from concurrent axum handlers / background saves
+    // instead of failing the whole save with SQLITE_BUSY.
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    // WAL is best-effort: a filesystem that cannot support it (e.g. a network
+    // share) still gets the busy timeout and the rollback-journal default.
+    if let Err(error) = conn.execute_batch("PRAGMA journal_mode=WAL;") {
+        eprintln!("Could not enable SQLite WAL mode: {}; continuing without it", error);
+    }
     for table in ["items", "collections", "wiki"] {
         conn.execute_batch(&format!(
             "CREATE TABLE IF NOT EXISTS {} (id TEXT PRIMARY KEY, data TEXT NOT NULL);",
@@ -490,9 +550,25 @@ pub fn parse_backup_stamp_ms(name: &str) -> Option<i64> {
     Some(local.timestamp_millis())
 }
 
+/// Backup payload: the archive data plus the settings that were active when
+/// the snapshot was taken. `config` lives in a separate section so `archive.json`
+/// keeps its original `{items, collections, wiki}` shape; older snapshots
+/// without a `config` section remain valid and are tolerated by restore.
+fn backup_payload(items: &[Item], collections: &[Collection], wiki: &[WikiEntry]) -> Value {
+    let mut payload = state_payload(items, collections, wiki);
+    if let Some(config) = read_json_file(&config_file()) {
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("config".to_string(), config);
+        }
+    }
+    payload
+}
+
 /// rotateBackup from server.js L238-256: rolling timestamped snapshots with
 /// an hourly minimum gap, capped at BACKUP_KEEP. Best-effort: failures never
-/// break a save.
+/// break a save, but they are no longer silent — a failed snapshot is logged
+/// and pruning is skipped so an old backup is never dropped without a fresh
+/// replacement.
 pub fn rotate_backup(items: &[Item], collections: &[Collection], wiki: &[WikiEntry]) {
     let dir = backup_dir();
     let _ = fs::create_dir_all(&dir);
@@ -512,17 +588,26 @@ pub fn rotate_backup(items: &[Item], collections: &[Collection], wiki: &[WikiEnt
     if let Some(latest) = existing.last() {
         if let Some(ms) = parse_backup_stamp_ms(latest) {
             let now = chrono::Local::now().timestamp_millis();
-            if now - ms < BACKUP_MIN_GAP_MS {
+            let gap = now - ms;
+            // A future-dated stamp (clock change) must not suppress every
+            // later backup forever; only a real, positive gap counts.
+            if (0..BACKUP_MIN_GAP_MS).contains(&gap) {
                 return;
             }
         }
     }
     let stamp = file_stamp();
-    let payload = state_payload(items, collections, wiki);
-    let _ = write_json(&dir.join(format!("archive-{}.json", stamp)), &payload);
+    let name = format!("archive-{}.json", stamp);
+    let payload = backup_payload(items, collections, wiki);
+    if let Err(error) = write_json(&dir.join(&name), &payload) {
+        eprintln!("Could not write backup {}: {}", name, error);
+        return;
+    }
     let all = list_backups();
     let drop_count = all.len().saturating_sub(BACKUP_KEEP);
     for stale in all.iter().take(drop_count) {
-        let _ = fs::remove_file(dir.join(stale));
+        if let Err(error) = fs::remove_file(dir.join(stale)) {
+            eprintln!("Could not prune old backup {}: {}", stale, error);
+        }
     }
 }

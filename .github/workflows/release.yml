@@ -1,0 +1,52 @@
+# MOBILIS — Windows release (tag-driven)
+#
+# Release checklist (done by a human, before this workflow runs):
+#   1. Bump `version` in Cargo.toml.
+#   2. Add the matching entry to CHANGELOG.md.
+#   3. Commit and push those changes to the default branch.
+#   4. Tag the release: git tag vX.Y.Z  (tag must match the Cargo.toml version).
+#   5. Push the tag:    git push origin vX.Y.Z
+#
+# Pushing a `v*` tag triggers this workflow. It never creates the tag itself:
+# it builds mobilis.exe on windows-latest, computes its SHA-256 checksum,
+# and attaches both files to a GitHub Release for that already-pushed tag.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish Windows release
+    runs-on: windows-latest
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Compute SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 -Path 'target\release\mobilis.exe').Hash.ToLowerInvariant()
+          "$hash  mobilis.exe" | Out-File -FilePath 'mobilis.exe.sha256' -Encoding ascii -NoNewline
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" `
+            'target\release\mobilis.exe' 'mobilis.exe.sha256' `
+            --title "$env:GITHUB_REF_NAME" `
+            --generate-notes

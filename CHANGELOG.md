@@ -20,6 +20,9 @@ All notable changes to MOBILIS. The format is based on
   (with a privacy confirmation).
 - `MOBILIS_HOST` bind-address override; `--server` mode flag.
 - MIT license, CONTRIBUTING, CHANGELOG and a troubleshooting guide.
+- GitHub Actions CI (test, release build, clippy, advisory rustfmt), a
+  tag-driven Windows release with SHA-256 checksums, Dependabot and
+  `SECURITY.md` with issue/PR templates.
 
 ### Changed
 

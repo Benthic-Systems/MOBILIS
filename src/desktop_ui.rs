@@ -513,6 +513,8 @@ struct DesktopApp {
     rename_rows: Vec<crate::desktop_files::RenameRow>,
     /// Destination path used by the backup / export / import actions.
     backup_path: String,
+    /// Backup name awaiting a second click before restoring.
+    restore_confirm: Option<String>,
     facets: Facets,
     /// Cached result of the last `filter_items` run.
     matches: Vec<Item>,
@@ -591,6 +593,7 @@ impl DesktopApp {
             rename_template: String::new(),
             rename_rows: Vec::new(),
             backup_path: String::new(),
+            restore_confirm: None,
             facets: Facets::default(),
             matches: Vec::new(),
             match_key: String::new(),
@@ -2736,6 +2739,7 @@ impl DesktopApp {
         let mut open = self.show_settings;
         let mut save_clicked = false;
         let mut revert_clicked = false;
+        let mut restore_now: Option<String> = None;
         let mut draft = self
             .settings_draft
             .clone()
@@ -2854,6 +2858,21 @@ impl DesktopApp {
                                                 Err(err) => self.error = Some(err),
                                             }
                                         }
+                                        let confirming = self.restore_confirm.as_deref()
+                                            == Some(backup.name.as_str());
+                                        let label = if confirming {
+                                            "Confirm restore"
+                                        } else {
+                                            "Restore"
+                                        };
+                                        if ui.small_button(label).clicked() {
+                                            if confirming {
+                                                restore_now = Some(backup.name.clone());
+                                            } else {
+                                                self.restore_confirm =
+                                                    Some(backup.name.clone());
+                                            }
+                                        }
                                     },
                                 );
                             });
@@ -2932,6 +2951,25 @@ impl DesktopApp {
         self.show_settings = open;
         if revert_clicked {
             draft = SettingsDraft::from_config(&self.db.config);
+        }
+        if let Some(name) = restore_now {
+            match crate::desktop_backup::restore_backup(&name, &mut self.db) {
+                Ok(()) => {
+                    self.restore_confirm = None;
+                    // The snapshot may carry a config section; persist it so
+                    // config.json cannot disagree with the restored data.
+                    let config_result = store::save_config(&self.db.config);
+                    self.save();
+                    self.db_revision += 1;
+                    match config_result {
+                        Ok(()) => self.status = Some(format!("Restored backup {name}")),
+                        Err(err) => {
+                            self.error = Some(format!("Restored, but config not saved: {err}"))
+                        }
+                    }
+                }
+                Err(err) => self.error = Some(format!("Could not restore backup: {err}")),
+            }
         }
         if save_clicked {
             match draft.to_config(&self.db.config) {

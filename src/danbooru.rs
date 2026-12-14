@@ -25,7 +25,7 @@ use crate::state::{AppState, Db};
 use crate::wiki_core::wiki_key;
 
 /// DANBOORU_RATINGS from server.js L2684.
-fn danbooru_rating(content_rating: &str) -> &'static str {
+pub(crate) fn danbooru_rating(content_rating: &str) -> &'static str {
     match content_rating {
         "safe" => "s",
         "suggestive" => "q",
@@ -40,7 +40,7 @@ const DANBOORU_TAG_ORDER: [&str; 4] = ["artist", "copyright", "character", "gene
 /// `danbooruPostId(item)` from server.js L2688-2693: the first six bytes of
 /// the item's SHA-256 digest read as a 48-bit integer. Returned as f64 to
 /// mirror JS numbers; every value below 2^53 is exact.
-fn danbooru_post_id(item: &Item) -> f64 {
+pub(crate) fn danbooru_post_id(item: &Item) -> f64 {
     let digest = Sha256::digest(item.id.as_bytes());
     let mut value = 0.0f64;
     for byte in &digest[..6] {
@@ -53,7 +53,7 @@ const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
 /// `encodeURIComponent` — percent-encodes every byte outside the unreserved
 /// set A-Z a-z 0-9 - _ . ! ~ * ' ( ).
-fn encode_component(input: &str) -> String {
+pub(crate) fn encode_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
         match byte {
@@ -72,7 +72,7 @@ fn encode_component(input: &str) -> String {
 /// `danbooruTagString(item, ctx)` from server.js L2696-2714: categories
 /// ordered artist -> copyright -> character -> general, deduped by wiki key,
 /// trimmed, and whitespace runs collapsed to single underscores.
-fn danbooru_tag_string(db: &Db, ctx: &CategoryContext, item: &Item) -> String {
+pub(crate) fn danbooru_tag_string(db: &Db, ctx: &CategoryContext, item: &Item) -> String {
     let mut seen: HashSet<String> = HashSet::new();
     let mut ordered: Vec<String> = Vec::new();
     let mut entries: Vec<(String, String)> = Vec::new();
@@ -117,7 +117,7 @@ fn danbooru_tag_string(db: &Db, ctx: &CategoryContext, item: &Item) -> String {
 }
 
 /// `danbooruPost(item, ctx)` from server.js L2716-2737.
-fn danbooru_post(db: &Db, ctx: &CategoryContext, item: &Item) -> Value {
+pub(crate) fn danbooru_post(db: &Db, ctx: &CategoryContext, item: &Item) -> Value {
     // '/media/' + String(item.path || '').split('/').map(encodeURIComponent).join('/')
     let url = format!(
         "/media/{}",

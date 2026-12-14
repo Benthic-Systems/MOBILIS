@@ -1,0 +1,84 @@
+# MOBILIS CI
+#
+# The current commit is not rustfmt-clean and emits dead-code warnings, so the
+# fmt check is advisory and clippy is intentionally run WITHOUT `-D warnings`.
+# Keep both non-blocking until `cargo fmt` has been run once and the dead-code
+# warnings from WF-07 are cleared; then make the gates blocking.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel superseded runs when new commits land on the same branch/PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: the workflow only needs to read the repository.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: cargo test
+    # rusqlite is built with the `bundled` feature and needs a C toolchain,
+    # which windows-latest provides out of the box.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test --locked
+
+  build:
+    name: cargo build --release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked
+
+  clippy:
+    name: cargo clippy
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: clippy
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+      # No `-D warnings`: the tree currently has 6 dead-code warnings (WF-07).
+      # Add `-D warnings` only once those warnings are resolved.
+      - name: Lint
+        run: cargo clippy --all-targets --locked
+
+  fmt:
+    name: rustfmt check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+      # Advisory only: the tree is not rustfmt-clean yet. Make this step
+      # blocking (remove continue-on-error) after `cargo fmt` is run once.
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+        continue-on-error: true
