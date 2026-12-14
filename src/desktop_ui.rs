@@ -2799,6 +2799,7 @@ impl DesktopApp {
             tags: dialog.tags.clone(),
             content_rating: dialog.content_rating.clone(),
             note: dialog.note.clone(),
+            title: String::new(),
         };
         let files = dialog.files.clone();
         let source_root = if dialog.folder.trim().is_empty() {
@@ -2999,6 +3000,7 @@ impl DesktopApp {
                                                 tags: String::new(),
                                                 content_rating: String::new(),
                                                 note: String::new(),
+                                                title: String::new(),
                                             };
                                             let source = SourceInfo {
                                                 source_url: String::new(),
@@ -3434,6 +3436,7 @@ impl DesktopApp {
                         tags: dialog.tags.clone(),
                         content_rating: dialog.content_rating.clone(),
                         note: dialog.note.clone(),
+                        title: String::new(),
                     };
                     let files = scan_folder(&work_dir, true);
                     let report = import_files(&mut self.db, Some(&work_dir), &files, &meta);
@@ -3535,11 +3538,27 @@ impl DesktopApp {
         let Some(info) = &dialog.info else {
             return;
         };
+        let text = info.text().to_string();
         let source = SourceInfo {
             source_url: info.source_url(),
             handle: info.handle(),
             author: info.author_name(),
-            text: info.text().to_string(),
+            text: text.clone(),
+        };
+        // A captioned post titles its items with the caption's first line;
+        // otherwise the first supplied tag, then "Unnamed".
+        let first_line = text.lines().next().unwrap_or("").trim();
+        let title: String = first_line.chars().take(80).collect();
+        let title = if title.is_empty() {
+            dialog
+                .tags
+                .split(',')
+                .map(str::trim)
+                .find(|tag| !tag.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| "Unnamed".to_string())
+        } else {
+            title
         };
         let meta = ImportMeta {
             fandom: dialog.fandom.trim().to_string(),
@@ -3547,13 +3566,19 @@ impl DesktopApp {
             tags: dialog.tags.clone(),
             content_rating: dialog.content_rating.clone(),
             note: dialog.note.clone(),
+            title,
         };
         let downloads: Vec<(Vec<u8>, String)> = dialog.downloaded.values().cloned().collect();
+        // Multi-image posts become one "card pack" (a collection) instead of
+        // loose items.
+        let pack = downloads.len() > 1;
 
         let mut imported = 0usize;
         let mut duplicates = 0usize;
         let mut errors: Vec<String> = Vec::new();
+        let mut pack_ids: Vec<String> = Vec::new();
         for (buffer, filename) in downloads {
+            let hash = crate::remote::sha256_hex(&buffer);
             match crate::desktop_import::import_buffer(
                 &mut self.db,
                 &filename,
@@ -3561,8 +3586,48 @@ impl DesktopApp {
                 &meta,
                 &source,
             ) {
-                Ok(ImportOutcome::Imported) => imported += 1,
+                Ok(ImportOutcome::Imported) => {
+                    imported += 1;
+                    if pack {
+                        if let Some(item) = self.db.items.iter().find(|item| item.hash == hash) {
+                            pack_ids.push(item.id.clone());
+                        }
+                    }
+                }
                 Ok(ImportOutcome::Duplicate) => duplicates += 1,
+                Err(err) => errors.push(err),
+            }
+        }
+        if pack_ids.len() > 1 {
+            let line: String = text
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(48)
+                .collect();
+            let name = if line.is_empty() {
+                format!(
+                    "{} · {}",
+                    if source.handle.is_empty() {
+                        "Link import".to_string()
+                    } else {
+                        format!("@{}", source.handle)
+                    },
+                    chrono::Local::now().format("%Y-%m-%d %H:%M")
+                )
+            } else {
+                line
+            };
+            match crate::desktop_curation::create_collection(&mut self.db, &name) {
+                Ok(id) => {
+                    for item in self.db.items.iter_mut() {
+                        if pack_ids.contains(&item.id) && !item.collectionIds.contains(&id) {
+                            item.collectionIds.push(id.clone());
+                        }
+                    }
+                }
                 Err(err) => errors.push(err),
             }
         }

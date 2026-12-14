@@ -40,6 +40,8 @@ pub struct ImportMeta {
     pub tags: String,
     pub content_rating: String,
     pub note: String,
+    /// Optional title override; empty keeps the filename stem.
+    pub title: String,
 }
 
 /// Outcome of one [`import_files`] call. Counts are per input file; `errors`
@@ -323,8 +325,13 @@ pub fn import_buffer(
         filename
     };
 
+    let title = if meta.title.trim().is_empty() {
+        file_stem(&filename)
+    } else {
+        meta.title.trim().to_string()
+    };
     let meta_input = json!({
-        "title": file_stem(&filename),
+        "title": title,
         "fandom": if meta.fandom.is_empty() { Value::Null } else { Value::String(meta.fandom.clone()) },
         "artist": if meta.artist.is_empty() { Value::Null } else { Value::String(meta.artist.clone()) },
         "tags": meta.tags.split(',').collect::<Vec<&str>>(),
