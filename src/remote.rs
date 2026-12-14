@@ -181,6 +181,11 @@ pub async fn import_url(state: &AppState, _query: &Query, req: Request<Body>) ->
     if target.scheme() != "http" && target.scheme() != "https" {
         return json_error(400, "Only http(s) links can be downloaded");
     }
+    // The downloader follows its own redirects, but at least refuse an
+    // internal URL up front (same guard as link import).
+    if let Err(error) = assert_public_url(&Value::String(target.to_string())) {
+        return error.into();
+    }
     let detected = detect_downloader(tool).await;
     if !js_bool(detected.get("found").unwrap_or(&Value::Null)) {
         return json_error(
@@ -654,6 +659,25 @@ fn remote_client() -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
         .user_agent(REMOTE_UA)
         .timeout(Duration::from_secs(REMOTE_TIMEOUT_SECONDS))
+        // Re-validate every redirect target: a public URL must not be able to
+        // bounce the request into the loopback/LAN space.
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.stop();
+            }
+            let url = attempt.url();
+            let host = url
+                .host_str()
+                .unwrap_or("")
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_lowercase();
+            let port = url.port_or_known_default().unwrap_or(80);
+            if is_private_host(&host) || assert_public_resolution(&host, port).is_err() {
+                return attempt.stop();
+            }
+            attempt.follow()
+        }))
         .build()
         .map_err(|error| AppError::Msg(error.to_string()))
 }
@@ -669,10 +693,12 @@ fn remote_error(error: &reqwest::Error) -> AppError {
     }
 }
 
-/// fetchRemote(url) — text mode (server.js L1121-1131).
+/// fetchRemote(url) — text mode (server.js L1121-1131), with a streaming size
+/// cap so a hostile server cannot exhaust memory.
 async fn fetch_remote_text(url: &str) -> Result<String, AppError> {
+    const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
     let client = remote_client()?;
-    let response = client
+    let mut response = client
         .get(url)
         .header(reqwest::header::ACCEPT, REMOTE_ACCEPT)
         .send()
@@ -684,7 +710,18 @@ async fn fetch_remote_text(url: &str) -> Result<String, AppError> {
             response.status().as_u16()
         )));
     }
-    response.text().await.map_err(|error| AppError::Msg(error.to_string()))
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| AppError::Msg(error.to_string()))?
+    {
+        if body.len() + chunk.len() > MAX_TEXT_BYTES {
+            return Err(AppError::Msg("Remote response is too large".to_string()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 pub(crate) struct RemoteBuffer {
@@ -697,7 +734,7 @@ pub(crate) struct RemoteBuffer {
 /// parameters.
 pub(crate) async fn fetch_remote_buffer(url: &str) -> Result<RemoteBuffer, AppError> {
     let client = remote_client()?;
-    let response = client
+    let mut response = client
         .get(url)
         .header(reqwest::header::ACCEPT, REMOTE_ACCEPT)
         .send()
@@ -728,17 +765,22 @@ pub(crate) async fn fetch_remote_buffer(url: &str) -> Result<RemoteBuffer, AppEr
         .unwrap_or("")
         .trim()
         .to_lowercase();
-    let bytes = response.bytes().await.map_err(|error| AppError::Msg(error.to_string()))?;
-    if bytes.is_empty() {
+    // Enforce the cap while streaming, not after the whole body is in memory.
+    let mut buffer: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| AppError::Msg(error.to_string()))?
+    {
+        if buffer.len() as u64 + chunk.len() as u64 > MAX_REMOTE_BYTES {
+            return Err(AppError::Msg("Remote file is too large".to_string()));
+        }
+        buffer.extend_from_slice(&chunk);
+    }
+    if buffer.is_empty() {
         return Err(AppError::Msg("Remote file is empty".to_string()));
     }
-    if bytes.len() as u64 > MAX_REMOTE_BYTES {
-        return Err(AppError::Msg("Remote file is too large".to_string()));
-    }
-    Ok(RemoteBuffer {
-        buffer: bytes.to_vec(),
-        mime,
-    })
+    Ok(RemoteBuffer { buffer, mime })
 }
 
 /// assertPublicUrl from server.js L1069-1081.
@@ -759,7 +801,53 @@ pub(crate) fn assert_public_url(raw: &Value) -> Result<Url, AppError> {
     if is_private_host(&host) {
         return Err(AppError::Msg("Local and private addresses are not allowed".to_string()));
     }
+    // The string check is not enough: resolve and reject internal answers too
+    // (localtest.me, IPv6-mapped loopback, rebinding-style names, ...).
+    assert_public_resolution(&host, url.port_or_known_default().unwrap_or(80))?;
     Ok(url)
+}
+
+/// True for addresses that are not publicly routable.
+fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local())
+                    .unwrap_or(false)
+        }
+    }
+}
+
+/// Resolve `host` and reject when any answer is internal. This closes the
+/// string-only bypasses; a DNS race between this check and the connection is
+/// still possible, but redirects are re-checked by the client policy.
+fn assert_public_resolution(host: &str, port: u16) -> Result<(), AppError> {
+    use std::net::ToSocketAddrs;
+    let addresses = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| AppError::Msg(format!("Could not resolve {host}")))?;
+    for address in addresses {
+        if is_private_ip(address.ip()) {
+            return Err(AppError::Msg(
+                "Local and private addresses are not allowed".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn is_private_host(host: &str) -> bool {

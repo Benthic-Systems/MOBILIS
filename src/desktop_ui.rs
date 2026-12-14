@@ -4326,6 +4326,19 @@ fn form_encode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
+/// Decode bytes with the same hard limits as the server's thumbnail pass.
+fn decode_bytes_limited(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(20_000);
+    limits.max_image_height = Some(20_000);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
 /// Decode an image file into an egui texture (used for thumbs and wiki images).
 fn decode_image(
     ctx: &egui::Context,
@@ -4333,7 +4346,7 @@ fn decode_image(
     label: &str,
 ) -> Option<egui::TextureHandle> {
     let bytes = std::fs::read(path).ok()?;
-    let decoded = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let decoded = decode_bytes_limited(&bytes)?.to_rgba8();
     let size = [decoded.width() as usize, decoded.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_flat_samples().as_slice());
     Some(ctx.load_texture(
@@ -4347,7 +4360,7 @@ fn decode_image(
 /// most 1200 px on the long edge so a huge scan cannot eat the GPU memory.
 fn decode_preview(ctx: &egui::Context, path: &Path, label: &str) -> Option<egui::TextureHandle> {
     let bytes = std::fs::read(path).ok()?;
-    let decoded = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let decoded = decode_bytes_limited(&bytes)?.to_rgba8();
     let (width, height) = decoded.dimensions();
     let max = 1200.0_f32;
     let scale = (max / width as f32).min(max / height as f32).min(1.0);

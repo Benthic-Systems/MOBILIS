@@ -131,6 +131,16 @@ pub async fn serve_media(
         Ok(p) => p,
         Err(_) => return json_error(403, "Forbidden"),
     };
+    // Re-check symlinks/junctions: a link inside the archive root must not
+    // point outside it. Missing files fall through to the 404 below.
+    if let (Ok(canonical), Ok(canonical_root)) = (
+        std::fs::canonicalize(&full),
+        std::fs::canonicalize(&root),
+    ) {
+        if !canonical.starts_with(&canonical_root) {
+            return json_error(403, "Forbidden");
+        }
+    }
     let meta = match tokio::fs::metadata(&full).await {
         Ok(m) if m.is_file() => m,
         _ => return json_error(404, "Not found"),

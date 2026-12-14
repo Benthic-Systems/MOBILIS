@@ -175,6 +175,21 @@ pub async fn spawn_thumb_batch(jobs: &[(PathBuf, PathBuf)]) {
     }
 }
 
+/// Decode an image with hard limits, so a tiny crafted file cannot allocate
+/// gigabytes (decompression bomb).
+pub(crate) fn decode_image_limited(path: &Path) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(20_000);
+    limits.max_image_height = Some(20_000);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
 /// writeThumb from scripts/make-thumbs.ps1: longest side <= 400, bicubic-ish
 /// resize composited onto a white background, JPEG quality 82. Broken or
 /// unsupported files are skipped silently.
@@ -182,9 +197,9 @@ pub async fn spawn_thumb_batch(jobs: &[(PathBuf, PathBuf)]) {
 /// `pub(crate)` so the native import path can fill `data/thumbs` synchronously
 /// without duplicating the resize/composite logic.
 pub(crate) fn write_image_thumb(src: &Path, dst: &Path) {
-    let img = match image::open(src) {
-        Ok(img) => img,
-        Err(_) => return,
+    let img = match decode_image_limited(src) {
+        Some(img) => img,
+        None => return,
     };
     let width = img.width();
     let height = img.height();

@@ -147,11 +147,14 @@ pub fn safe_segment(input: &str, fallback: &str) -> String {
         s = String::new();
     }
     let reserved = {
+        // Windows reserves the device name even when it has an extension
+        // (CON.txt is CON), so compare the stem before the first dot.
         let lower = s.to_ascii_lowercase();
-        if lower == "con" || lower == "prn" || lower == "aux" || lower == "nul" {
+        let stem = lower.split('.').next().unwrap_or("");
+        if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" {
             true
-        } else if lower.len() == 4 {
-            let (prefix, digit) = lower.split_at(3);
+        } else if stem.len() == 4 {
+            let (prefix, digit) = stem.split_at(3);
             (prefix == "com" || prefix == "lpt") && matches!(digit.as_bytes()[0], b'1'..=b'9')
         } else {
             false
@@ -337,7 +340,13 @@ pub fn relative_path_for(meta: &Value, filename: &str, config: &Config) -> Strin
 
 /// uniqueDestination from server.js: appends "-1", "-2", ... until free.
 pub fn unique_destination(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let root_n = normalize_lexical(root);
     let desired = normalize_lexical(&root.join(relative));
+    // Defense in depth: every caller currently passes a sanitized relative
+    // path, but a future one must not be able to write outside the root.
+    if !desired.starts_with(&root_n) {
+        return Err("Path escapes archive root".to_string());
+    }
     if !desired.exists() {
         return Ok(desired);
     }
@@ -407,6 +416,11 @@ pub fn from_stored_path(root: &Path, stored: &str) -> Result<PathBuf, String> {
         }
     }
     let full = resolve_path(root, &replaced);
+    // A stored path is always relative and colon-free: a colon means a drive
+    // letter, a device path or an alternate data stream.
+    if replaced.contains(':') {
+        return Err("Path escapes archive root".to_string());
+    }
     let root_n = normalize_lexical(root);
     let mut root_with_sep = root_n.to_string_lossy().to_string();
     if !root_with_sep.ends_with(std::path::MAIN_SEPARATOR) {
