@@ -299,8 +299,9 @@ fall back to `archive`, `{fandom}/{artist}/{filename}`, `Unsorted`, `Unknown`,
  "notes":"","total":1,"type":"artist","updatedAt":"..."}
 ```
 
-Types: `artist`, `copyright`, `character`, `general`. `GET /api/wiki/{id}` wraps
-this as `{"entry":{...entry,total},"items":[item,...]}`.
+Types: `artist`, `copyright`, `character`, `general` (the browser UI labels `copyright`
+as **Series**; there is no stored `series` token — `src/models.rs:18`, `public/app.js:13`).
+`GET /api/wiki/{id}` wraps this as `{"entry":{...entry,total},"items":[item,...]}`.
 
 ### 5.5 Collection schema
 
@@ -417,5 +418,27 @@ Other startup/runtime strings (historical probe build): `0.0.0.0`, `PORT`, `MOBI
 * If replacing the exe: clone remote `main` commit `7888d2e`, reuse
   `src/router.rs` dispatch verbatim (it is a faithful port of `server.js`), and
   keep the response shapes in §5 for frontend compatibility.
-* For a native desktop shell, embed or ship `public/` next to the binary so
-  `/` serves the existing dashboard if you keep the HTTP layer.
+* For a native desktop shell, ship `public/` in the **app root** (the directory
+  `paths::root()` discovers from the exe by walking up to the nearest ancestor
+  with `config.json` or `public/index.html`) so `/` serves the existing
+  dashboard if you keep the HTTP layer. A plain working-directory-relative
+  `./public` copy is no longer enough — see §9.
+
+---
+
+## 9. Current behavior (post-probe, verified against `src/` on 2026-12-14)
+
+This section records behavior added or changed after the 2026-12-13 probe in
+`ce11250` / `4778091` and later commits. It supersedes the conflicting details
+in §1–§8 above; the probe transcript is retained only as a historical record.
+
+| Topic | Current behavior | Code |
+|---|---|---|
+| Bind address | The server binds **`127.0.0.1`** by default. Set the **`MOBILIS_HOST`** environment variable to override the host (e.g. `MOBILIS_HOST=0.0.0.0`); `PORT` still overrides the port (default 8787). There is no authentication on the API, so the loopback default is deliberate — only opt into another address on a trusted network. | `src/main.rs:151-154` |
+| Startup banner | `  MOBILIS` (not `MOBILIS Dashboard`), followed by `Open:`, `Files:`, `Items:` and `Video thumbs:` lines. | `src/main.rs:156-169` |
+| Static UI | `public/` is resolved from the exe-root app root via `paths::public_dir()`, never from the process working directory. `paths::root()` walks **up** from the exe to the nearest ancestor containing `config.json` or `public/index.html`, so a `target\release\mobilis.exe` normally resolves to `C:\MOBILIS`. | `src/paths.rs:12-49`, `src/serve.rs:60` |
+| Media range responses | `GET /media/<path>` with a valid `Range: bytes=a-b` returns **206 Partial Content** with `Content-Range`, `Accept-Ranges: bytes` and the sliced body; an unsatisfiable range returns `416` with `Content-Range: bytes */<size>`. The probe's `200 OK` came from an older build. | `src/serve.rs:151-198` |
+| Host / Origin guard | Incoming requests are checked against a loopback/IP-only Host allow-list and a same-origin check (defense against DNS rebinding and cross-site requests). Keep `Host` as `localhost`/an IP literal when probing a non-loopback `MOBILIS_HOST`. | `src/router.rs:139-159`, `src/router.rs:245-254` |
+| Native keyboard shortcuts | In the egui window, `/` (when not typing) or Ctrl/Cmd+F focuses the search box; `Esc` clears all active filters (it does not close a dialog); J/K and the arrow keys move the grid selection. The detail-view `F`/`E`/`Delete` keys and the dialog-closing `Esc` are browser-only. | `src/desktop_ui.rs:1071-1126` |
+| Corrupt-file quarantine | If `data/archive.json` (or another state file) exists but cannot be parsed at load, it is renamed to `<name>.corrupt-<stamp>` instead of being silently overwritten with empty state on the next save. | `src/store.rs:86-118` |
+| Thumbnails & dHash | Generated natively in `src/media.rs` with the `image` crate — longest-side 400 px, JPEG quality 82, 9x8 dHash — in memory. The old `scripts/*.ps1` files were removed in `7888d2e`; there are no transient `data/phash/<id>.hash` files. | `src/media.rs:9-13`, `src/media.rs:193-229`, `src/media.rs:307-349` |
