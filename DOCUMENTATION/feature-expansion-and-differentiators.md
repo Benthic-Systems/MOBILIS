@@ -1,8 +1,8 @@
-# Art Archive: Differentiators & Feature Expansion
+# MOBILIS: Differentiators & Feature Expansion
 
 ## Our Edge Against Competitors
 
-These are the five features Art Archive executes better than other archive applications. They are the reasons a single-user would choose this over any alternative.
+These are the five features MOBILIS executes better than other archive applications. They are the reasons a single-user would choose this over any alternative.
 
 ### 1. Folder portability — files survive app removal
 - **How we do it**: Files live as `archive/<series>/<artist>/<filename>`. No central database. Removing the app leaves files intact; opening them in any image viewer works immediately.
@@ -10,9 +10,9 @@ These are the five features Art Archive executes better than other archive appli
 - **Our advantage**: The folder tree *is* the database. Zero migration risk. Works on any OS, any viewer, without the app.
 
 ### 2. Zero-barrier deployment — "double-click to run"
-- **How we do it**: `start.bat` runs `node server.js`. No `npm install`, no Python env, no Docker, no database initialization. "No installs, no dependencies, no account, no internet required."
+- **How we do it**: `mobilis.exe` is one self-contained Rust binary. Double-click it for the native window, or run `start.bat` for the browser dashboard. No `npm install`, no Python env, no Docker, no database initialization. "No installs, no dependencies, no account, no internet required."
 - **Competitors lose on this**: Most require `pip install`, `docker compose up`, database setup scripts, Node version managers. First-run friction kills adoption.
-- **Our advantage**: 1 file (`start.bat`), 1 command. Open the `.exe`, the app launches in the browser. Instant value.
+- **Our advantage**: 1 file (`mobilis.exe`). Open the `.exe`, the app launches. Instant value.
 
 ### 3. Structured tag categories with colors
 - **How we do it**: Pink = Artist, Purple = Copyright/Series, Green = Character, Blue = General. A color-coded table in the README (and soon, the UI) makes tags visually scannable. Users know at a glance what type of tag they're looking at.
@@ -35,31 +35,31 @@ These are the five features Art Archive executes better than other archive appli
 
 These expansions leverage our differentiators and close the gaps users currently feel. Priority order reflects impact + effort.
 
-### P0 — Make tag colors UI-functional
-- **What**: Render pink/purple/green/blue in the tag sidebar/grid. The colors exist in the README but the UI currently uses a single tag color.
-- **Effort**: 2-3 days. Read the tag-rendering component in `server.js`, add a `category` field to each tag object, apply CSS classes based on category.
-- **Impact**: Immediately makes the "structured tag categories" differentiator visible. Users who read the README and expect color coding will actually see it.
+### Delivered since this list was written
 
-### P1 — Document the default folder template + all tokens
-- **What**: The README lists tokens (`{fandom}`, `{artist}`, `{title}`, `{tag}`, `{name}`, `{ext}`, `{filename}`, `{year}`, `{date}`, `{type}`, `{contentRating}`) but never says "the default template is `{artist}/{title}{ext}`" or similar.
-- **Effort**: 1 day. Pick a default, add a line to the README: `Default folder layout: archive/{fandom}/{artist}/{title}{ext}` (or whichever makes sense for the project's data).
-- **Impact**: Users stop guessing. The folder structure becomes predictable and reproducible.
+- **P0 Tag colors are UI-functional** — the browser UI and the native window both render
+  artist/copyright/character/general tags in their category colors.
+- **P1 Folder template documented** — the default is
+  `{fandom}/{artist}/{filename}` (`organizeTemplate` in `config.json`) and the README
+  lists every token.
+- **P2 Bulk reorganize** — the **Reorganize** action (`POST /api/reorganize`,
+  `routes_misc::reorganize`) moves existing files to the current template.
+- **P3 Search syntax reference** — the README has the full operator table.
 
-### P2 — Bulk reorganize workflow
-- **What**: When the folder template changes, move all existing files to match. UI: "Reorganize files" button → reads template tokens from each item's metadata → renames/moves folders/files via `std::fs::rename` (or Node equivalent).
-- **Effort**: 3-4 days. Add a bulk endpoint, a confirmation step (can't undo easily), and a progress display.
-- **Impact**: Makes the folder-based system truly dynamic. Users can evolve their organization without manual drag-and-drop.
+### Still open
 
-### P3 — Search syntax quick-reference card
-- **What**: A one-page cheatsheet of all search operators: `char:`, `artist:`, `series:`, `tag:`, `rating:s|q|e`, `fav:yes`, `collection:`, `source:`, `-word` (exclude), plain word. Include examples.
-- **Effort**: 1 day. Write the markdown, add to `README.md` or a new `SEARCH.md`.
-- **Impact**: Search is currently "discoverable only by trial and error." A reference card lowers the barrier to power-user usage.
+- **Native-window parity** with the browser UI: imports (add media / folder / link /
+  URL), settings editing, bulk mode, SauceNAO, collection and wiki editing,
+  full-size media playback. See
+  [desktop-app.md](desktop-app.md) → *Feature parity*.
+- **Autocomplete / tag suggestions** in the native editors (the browser has them).
+- **Mobile/responsive polish** for the browser dashboard.
 
 ---
 
 ## The Strategic Thesis
 
-Art Archive wins the "single-user, offline, folder-based booru-style archive" niche not by having every feature under the sun, but by executing five things better than anything else:
+MOBILIS wins the "single-user, offline, folder-based booru-style archive" niche not by having every feature under the sun, but by executing five things better than anything else:
 
 1. **Folder portability** — files survive app removal
 2. **Zero-barrier deployment** — double-click to run

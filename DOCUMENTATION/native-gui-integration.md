@@ -1,15 +1,19 @@
 # Native egui/eframe GUI integration — code reuse audit
 
-Scope: read-only audit of the Rust rewrite at `C:\art-archive` (commit `7888d2e`, 17 modules under `src/`), plus `Cargo.toml`. Files inspected: `src/models.rs`, `src/store.rs`, `src/search.rs`, `src/paths.rs`, `src/state.rs`, `src/stats.rs`, `src/wiki_core.rs`, `src/media.rs`, `src/serve.rs`, `src/router.rs`, `src/main.rs`, `src/http.rs`, `src/normalize.rs`, and the pre-existing `desktop/` crate. No source was modified and no server/app was run.
+> **Status:** implemented. This audit led to `src/desktop_ui.rs` inside the main binary
+> (`--desktop` / `--gui`, now the default mode). The old `desktop/` prototype crate it
+> warns about has since been deleted. The notes below are kept as the design rationale.
+
+Scope: read-only audit of the Rust rewrite at `C:\MOBILIS` (commit `7888d2e`, 17 modules under `src/`), plus `Cargo.toml`. Files inspected: `src/models.rs`, `src/store.rs`, `src/search.rs`, `src/paths.rs`, `src/state.rs`, `src/stats.rs`, `src/wiki_core.rs`, `src/media.rs`, `src/serve.rs`, `src/router.rs`, `src/main.rs`, `src/http.rs`, `src/normalize.rs`, and the pre-existing `desktop/` crate. No source was modified and no server/app was run.
 
 ## 0. Bottom line / firm recommendation
 
-**Add `mod desktop_ui;` to `src/main.rs` and gate it with a `--desktop` CLI flag. Do not add a second binary and do not reuse the existing `C:\art-archive\desktop` crate.**
+**Add `mod desktop_ui;` to `src/main.rs` and gate it with a `--desktop` CLI flag. Do not add a second binary and do not reuse the existing `C:\MOBILIS\desktop` crate.**
 
 Reasons (details in section 8):
 
 1. **Zero duplication.** Every reusable backend helper is `pub` inside its module, and a sibling `mod desktop_ui;` in the same crate root can reach all of them as `crate::store::…`, `crate::search::…`, etc. No `lib.rs` refactor, no re-export shim, no duplicated schema.
-2. **`paths::root()` resolves from `current_exe()`** (`C:\art-archive\src\paths.rs:15`). A second binary built to a different folder resolves `data/`, `config.json`, `public/` and the archive root to the wrong place. The `--desktop` path keeps the same executable location that `start.bat` already expects.
+2. **`paths::root()` resolves from `current_exe()`** (`C:\MOBILIS\src\paths.rs:15`). A second binary built to a different folder resolves `data/`, `config.json`, `public/` and the archive root to the wrong place. The `--desktop` path keeps the same executable location that `start.bat` already expects.
 3. **The existing `desktop/` crate is exactly the anti-pattern to avoid** — a full duplicate of the data model and search engine that has already drifted from the real one (`rating: i32` vs real `f64`; `phash: String` vs real `Option<String>`; a `Collection.name` field that does not exist in the real `Collection`; a much weaker, differently-behaving search; `CARGO_MANIFEST_DIR`-based root instead of exe-based root; a separate `Cargo.lock`). Reuse the real crate instead.
 4. **One dependency graph.** Reuse the existing `tokio` (rt-multi-thread, fs, process, sync, time) and `image` (`jpeg,png,gif,bmp,tiff`) features instead of paying for a second `eframe`-only lockfile.
 
@@ -17,7 +21,7 @@ The only genuinely new dependency needed is `eframe`/`egui`; everything else (se
 
 ---
 
-## 1. Loading and saving state (`C:\art-archive\src\store.rs`)
+## 1. Loading and saving state (`C:\MOBILIS\src\store.rs`)
 
 | Function | Signature | Async? | Notes |
 |---|---|---|---|
@@ -40,7 +44,7 @@ The only genuinely new dependency needed is `eframe`/`egui`; everything else (se
 
 There is **no** free `save_state()` function; `save_data(&AppState)` is the one to reuse. If you want to avoid async entirely in the GUI, the equivalent sync save sequence is: `rotate_backup(...)`, then `sqlite_write_all(...)` when `config.backend == "sqlite"` else `write_json(&paths::data_file(), &state_payload(...))`, then `save_config(&config)` — all public and sync.
 
-## 2. Data model (`C:\art-archive\src\models.rs`)
+## 2. Data model (`C:\MOBILIS\src\models.rs`)
 
 All structs are `Clone + Debug + Serialize + Deserialize`. Field names are camelCase Rust identifiers (allowed via `#[allow(non_snake_case)]`), so serde emits the same JSON keys as the Node backend. Unknown JSON keys round-trip through a flattened `extra: Map<String, Value>`.
 
@@ -113,7 +117,7 @@ No `Clone` derive — clone individual vectors or fields.
 
 Other useful constants in `models.rs`: `CATEGORIES`, `WIKI_TYPES`, `CONTENT_RATINGS`, `IMAGE_EXT`, `VIDEO_EXT`, `MEDIA_EXT`, `THUMB_SUPPORTED_EXT`, `mime_for_ext(&str) -> Option<&'static str>`, `new_uuid() -> String`, `CSV_COLUMNS`.
 
-## 3. Search / filtering (`C:\art-archive\src\search.rs` + `router.rs`)
+## 3. Search / filtering (`C:\MOBILIS\src\search.rs` + `router.rs`)
 
 | Function | Signature | Async? |
 |---|---|---|
@@ -125,7 +129,7 @@ Other useful constants in `models.rs`: `CATEGORIES`, `WIKI_TYPES`, `CONTENT_RATI
 
 Private helpers (not callable from the GUI): `tokenize_search`, `search_names`, `token_matches`, `normalize_search_date`, `parse_size_predicate`, `SizePredicate`, `SearchToken`, `CategoryContext`'s fields.
 
-`Query` lives in `C:\art-archive\src\router.rs:22`:
+`Query` lives in `C:\MOBILIS\src\router.rs:22`:
 ```rust
 #[derive(Debug, Clone, Default)]
 pub struct Query(Vec<(String, String)>);   // tuple field is PRIVATE
@@ -155,7 +159,7 @@ impl Query {
 
 `""`/anything unknown = newest first (`addedAt` desc, byte order via `locale_cmp`); `oldest`; `title` (title or filename fallback); `rating` (desc, NaN → 0); `fandom` (then `addedAt`); `size` (desc). Sorting is stable.
 
-## 4. Path helpers (`C:\art-archive\src\paths.rs`)
+## 4. Path helpers (`C:\MOBILIS\src\paths.rs`)
 
 | Function | Signature | Purpose |
 |---|---|---|
@@ -172,9 +176,9 @@ impl Query {
 | `relative_path_for` | `pub fn relative_path_for(meta: &Value, filename: &str, config: &Config) -> String` | Organize-template expansion for imports/reorganize. |
 | `unique_destination` | `pub fn unique_destination(root: &Path, relative: &str) -> Result<PathBuf, String>` | Appends `-1`, `-2`, … until free. |
 
-Thumbnail path: `serve::thumb_path_for(id: &str) -> PathBuf` (`C:\art-archive\src\serve.rs:213`) is **public** and returns `thumb_dir()/<id>.jpg`. (`media.rs:154` has a private duplicate.) `serve::thumb_supported(item: &Item, ffmpeg_available: bool) -> bool` is also public and reusable. Wiki images: `wiki_core::wiki_image_file(entry: &WikiEntry) -> Option<PathBuf>` validates the filename and returns `<root>/data/wiki-images/<basename>`; `wiki_core::image_ext_from(url, mime) -> &'static str`; `wiki_core::profile_image_url(raw) -> String`.
+Thumbnail path: `serve::thumb_path_for(id: &str) -> PathBuf` (`C:\MOBILIS\src\serve.rs:213`) is **public** and returns `thumb_dir()/<id>.jpg`. (`media.rs:154` has a private duplicate.) `serve::thumb_supported(item: &Item, ffmpeg_available: bool) -> bool` is also public and reusable. Wiki images: `wiki_core::wiki_image_file(entry: &WikiEntry) -> Option<PathBuf>` validates the filename and returns `<root>/data/wiki-images/<basename>`; `wiki_core::image_ext_from(url, mime) -> &'static str`; `wiki_core::profile_image_url(raw) -> String`.
 
-## 5. Stats helpers worth reusing for the sidebar (`C:\art-archive\src\stats.rs`)
+## 5. Stats helpers worth reusing for the sidebar (`C:\MOBILIS\src\stats.rs`)
 
 - **`stats::stats_from(db: &Db) -> serde_json::Value`** — sync, pure. One call gives the whole dashboard object:
   - `total`, `favorites`, `videos` (counts),
@@ -188,7 +192,7 @@ Thumbnail path: `serve::thumb_path_for(id: &str) -> PathBuf` (`C:\art-archive\sr
 - `media::find_duplicate_groups(db: &Db) -> Value` — pure; returns `{exact: [...], near: [...], missing: n}` with `keepId`/`keepReason` per group.
 - `http::items_to_csv(&[Item]) -> String` — pure CSV export (despite living in `http.rs`).
 
-## 6. AppState / Db locking, and offline safety (`C:\art-archive\src\state.rs`)
+## 6. AppState / Db locking, and offline safety (`C:\MOBILIS\src\state.rs`)
 
 ```rust
 #[derive(Clone)]
@@ -216,13 +220,13 @@ Caveats:
 - **Do not run the server and the GUI as two processes at once.** There is no cross-process file lock; both call `load_state()` at startup and both write `archive.json`/`archive.db`, so last-writer-wins can lose edits. Make `--desktop` exclusive, or share one `AppState` inside one process.
 - Rapid repeated `save_data` calls within one hour will not produce a new backup because of `rotate_backup`'s hourly gap.
 
-## 7. Media helpers (`C:\art-archive\src\media.rs`)
+## 7. Media helpers (`C:\MOBILIS\src\media.rs`)
 
 Reusable without HTTP: `detect_ffmpeg() -> bool` (sync), `extract_video_thumb(src: &Path, dst: &Path)` (async), `spawn_thumb_batch(jobs: &[(PathBuf, PathBuf)])` (async, uses `spawn_blocking`), `queue_thumbs(&AppState, &[Item])` (sync wrapper that needs a live tokio runtime), `queue_phashes(&AppState, &[Item])` (same), `find_duplicate_groups(&Db) -> Value` (sync/pure). `scan_all_phashes` and `compute_phash_batch` are private. HTTP-bound: `handle_duplicates`, `handle_duplicates_scan`.
 
 ## 8. Integration pattern — implementation sketch (NOT applied)
 
-Recommended shape in `C:\art-archive\src\main.rs`:
+Recommended shape in `C:\MOBILIS\src\main.rs`:
 
 ```rust
 mod desktop_ui;   // add alongside the existing `mod …;` declarations
@@ -274,14 +278,14 @@ Future-proofing: if you later want a separate binary, the incremental path is to
 
 | GUI need | Reuse this (absolute file) |
 |---|---|
-| Load archive + config, backend migration | `store::load_state` — `C:\art-archive\src\store.rs` |
+| Load archive + config, backend migration | `store::load_state` — `C:\MOBILIS\src\store.rs` |
 | Save everything | `store::save_data(&AppState)` / sync `save_config` + `sqlite_write_all`/`write_json` — same file |
-| Grid / search / filters | `search::filter_items(&Db, &router::Query)` — `C:\art-archive\src\search.rs`, `C:\art-archive\src\router.rs` |
-| Sidebar counts / dashboard | `stats::stats_from(&Db)`, `wiki_core::wiki_with_counts(&Db)` — `C:\art-archive\src\stats.rs`, `C:\art-archive\src\wiki_core.rs` |
-| Wiki CRUD helpers, aliases, images | `wiki_core::*` — `C:\art-archive\src\wiki_core.rs` |
-| Data dirs, archive root, media/stored path conversion | `paths::*` — `C:\art-archive\src\paths.rs`; `serve::thumb_path_for` — `C:\art-archive\src\serve.rs` |
-| Details: width/height without pixel decode | `normalize::image_dimensions` — `C:\art-archive\src\normalize.rs` |
-| Thumbnail generation, duplicates, ffmpeg probe | `media::*` (non-handler functions) — `C:\art-archive\src\media.rs` |
-| Shared state / config-dirty flag | `state::AppState` / `state::Db` — `C:\art-archive\src\state.rs` |
-| Types / constants | `models::*` — `C:\art-archive\src\models.rs` |
-| CSV export | `http::items_to_csv` — `C:\art-archive\src\http.rs` |
+| Grid / search / filters | `search::filter_items(&Db, &router::Query)` — `C:\MOBILIS\src\search.rs`, `C:\MOBILIS\src\router.rs` |
+| Sidebar counts / dashboard | `stats::stats_from(&Db)`, `wiki_core::wiki_with_counts(&Db)` — `C:\MOBILIS\src\stats.rs`, `C:\MOBILIS\src\wiki_core.rs` |
+| Wiki CRUD helpers, aliases, images | `wiki_core::*` — `C:\MOBILIS\src\wiki_core.rs` |
+| Data dirs, archive root, media/stored path conversion | `paths::*` — `C:\MOBILIS\src\paths.rs`; `serve::thumb_path_for` — `C:\MOBILIS\src\serve.rs` |
+| Details: width/height without pixel decode | `normalize::image_dimensions` — `C:\MOBILIS\src\normalize.rs` |
+| Thumbnail generation, duplicates, ffmpeg probe | `media::*` (non-handler functions) — `C:\MOBILIS\src\media.rs` |
+| Shared state / config-dirty flag | `state::AppState` / `state::Db` — `C:\MOBILIS\src\state.rs` |
+| Types / constants | `models::*` — `C:\MOBILIS\src\models.rs` |
+| CSV export | `http::items_to_csv` — `C:\MOBILIS\src\http.rs` |

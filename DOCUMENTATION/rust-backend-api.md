@@ -1,17 +1,22 @@
-# Rust backend HTTP API (`art-archive.exe`)
+# Rust backend HTTP API (`mobilis.exe`)
+
+> **Status:** this is the 2026-12-13 black-box probe of the pre-UI binary, kept as a
+> reference for the server-mode HTTP surface. The current source of truth is the Rust code
+> in `src/` (`serve.rs`, `router.rs`, `routes_misc.rs`). The app is now MOBILIS and
+> `mobilis.exe` opens the native window by default; `--server` starts this API.
 
 Investigation date: 2026-12-13. Scope: identify the HTTP surface of the compiled
 Rust replacement for `server.js`, so a native Rust desktop GUI can either talk to
 it or replace it. All findings are from (a) printable-string extraction from the
 binary, (b) black-box probing of an isolated copy, and (c) read-only inspection of
-the upstream Git repository. No files under `C:\art-archive\data` were touched and
+the upstream Git repository. No files under `C:\MOBILIS\data` were touched and
 no pre-existing process was stopped.
 
 ---
 
 ## 1. Executive summary
 
-* `art-archive.exe` is a **23,614,455-byte** Windows binary built from the Rust
+* `mobilis.exe` is a Windows binary built from the Rust
   rewrite of the app: axum 0.8.9, tokio 1.54.1, rusqlite 0.44 (bundled SQLite),
   serde/serde_json, sha2, image 0.25, reqwest 0.13, chrono, uuid, url.
 * The router is **one axum `fallback` handler** that manually dispatches on
@@ -60,17 +65,17 @@ C:\Users\alyss\AppData\Local\Temp\opencode\art-archive-probe\clean-routes.txt
 
 ```
 $probe = C:\Users\alyss\AppData\Local\Temp\opencode\art-archive-probe
-# copied art-archive.exe + config.json; created data\{thumbs,phash,backups,
+# copied mobilis.exe + config.json; created data\{thumbs,phash,backups,
 # wiki-images,downloads}; redirected archiveRoot to an empty archive-src folder
 # inside the probe dir so the real D:\Archive was never touched.
 $env:PORT = '8799'
-Start-Process art-archive.exe -WorkingDirectory $probe -PassThru  # PID 16280
+Start-Process mobilis.exe -WorkingDirectory $probe -PassThru  # PID 16280
 ```
 
 Startup stdout (exact):
 
 ```
-  Art Archive Dashboard
+  MOBILIS Dashboard
   Open:  http://localhost:8799
   Files: C:\Users\alyss\AppData\Local\Temp\opencode\art-archive-probe\archive-src
   Items: 0
@@ -84,14 +89,14 @@ the isolated archive to observe item/media/thumb/Danbooru response shapes.
 ### 2.3 Remote Git check (read-only)
 
 ```
-$ git ls-remote https://github.com/redivonaut/art-archive.git
+$ git ls-remote https://github.com/redivonaut/MOBILIS.git
 7888d2e...  HEAD
 7888d2e...  refs/heads/main
 b7b7d33...  refs/pull/1/head
 ```
 
 No `rust*`, `rewrite*`, or similar branch/tag. Fetched into a separate bare repo
-under Temp (no change to `C:\art-archive`):
+under Temp (no change to `C:\MOBILIS`):
 
 * `main` (7888d2e) — full Rust rewrite, **including all 17 `src/*.rs` files**.
 * `refs/pull/1/head` (b7b7d33) — older Node.js tree only (`server.js`, `public/`,
@@ -153,7 +158,7 @@ Rust-rewrite commit; working tree has local modifications/untracked files.
 | GET | `/api/backups/{name}` | Filename of a backup | Download, or 400 `Invalid backup name` / 404 `Backup not found` |
 | GET | `/api/duplicates` | — | `{exact:[{items,keepId,keepReason}], near:[...], missing:N}` |
 | POST | `/api/duplicates/scan` | — | `{ok:true, scanned:N, failed:N, missing:N}` |
-| GET | `/api/export` | Query `format=json\|csv` (default `json`) | JSON: download `art-archive-metadata-<stamp>.json`, body `{app:"art-archive",version:1,exportedAt,items,collections,wiki}`. CSV: `text/csv; charset=utf-8`, download `art-archive-items-<stamp>.csv`, header `id,filename,path,title,fandom,artist,tags,rating,favorite,contentRating,date,addedAt,size,width,height,mime,kind,sourceUrl,sourceHandle,sourceAuthor,sourceText,note,collectionIds` |
+| GET | `/api/export` | Query `format=json\|csv` (default `json`) | JSON: download `mobilis-metadata-<stamp>.json`, body `{app:"mobilis",version:1,exportedAt,items,collections,wiki}`. CSV: `text/csv; charset=utf-8`, download `mobilis-items-<stamp>.csv`, header `id,filename,path,title,fandom,artist,tags,rating,favorite,contentRating,date,addedAt,size,width,height,mime,kind,sourceUrl,sourceHandle,sourceAuthor,sourceText,note,collectionIds` |
 | POST | `/api/import-metadata` | JSON body = backup/export file text | `{ok,itemsAdded,itemsUpdated,itemsSkipped,...}`; 400 `No items, collections or wiki entries found in the file` |
 | POST | `/api/reveal` | JSON `{id}` | `{ok:true}`; 404 `Item not found` |
 | POST | `/api/find-source` | JSON `{id, useUrl}` | `{ok:true, resultsFound, shortRemaining, longRemaining, results:[]}` |
@@ -344,7 +349,7 @@ Field-name strings include: for items — `id`, `filename`, `path`, `title`,
 `keepId`, `keepReason`, `results_found`, `setContentRating`, `collection-items`,
 `scan`, `app`, `version`, `exportedAt`.
 
-Other startup/runtime strings: `0.0.0.0`, `PORT`, `Art Archive Dashboard`,
+Other startup/runtime strings: `0.0.0.0`, `PORT`, `MOBILIS Dashboard`,
 `Open:  http://localhost:`, `Files: `, `Items: `,
 `ffmpeg not found ...`, `Method not allowed`, `application/json; charset=utf-8`,
 `Allow`, `GET`, `Invalid post id`, `Post not found`, `Invalid limit`,
@@ -361,7 +366,7 @@ Other startup/runtime strings: `0.0.0.0`, `PORT`, `Art Archive Dashboard`,
    curl and .NET HttpClient; the header was definitely sent). The exe also
    advertises `Accept-Ranges: bytes`. Treat live behavior as authoritative;
    this looks like a build/revision difference rather than a source issue.
-2. **Local vs remote checkout.** The local `C:\art-archive` working tree is at
+2. **Local vs remote checkout.** The local `C:\MOBILIS` working tree is at
    `b0215fe` (Node `server.js`, no `Cargo.toml`). The Rust source is on remote
    `main` at `7888d2e`. Fetching it into a separate Temp bare repo is safe; do
    not merge into the working tree without deciding to migrate.
@@ -371,7 +376,7 @@ Other startup/runtime strings: `0.0.0.0`, `PORT`, `Art Archive Dashboard`,
 4. **`/api/config` is PUT**, not POST. `/api/tags/category` is PUT.
    Collections are POST (create) / PATCH / DELETE.
 5. The probe copied `public/` into the isolated directory to test static
-   serving; the real `C:\art-archive\public` was read but never modified.
+   serving; the real `C:\MOBILIS\public` was read but never modified.
 6. The temporary probe process (PID 16280) was terminated after data
    collection; no other process was killed.
 
@@ -379,7 +384,7 @@ Other startup/runtime strings: `0.0.0.0`, `PORT`, `Art Archive Dashboard`,
 
 ## 8. Recommended next steps for a native Rust GUI
 
-* Easiest integration: talk HTTP to `art-archive.exe` on port 8787 (or a chosen
+* Easiest integration: talk HTTP to `mobilis.exe` on port 8787 (or a chosen
   `PORT`) using the table in §4; the GUI only needs `GET /api/state`, the
   mutation endpoints, and `/media/`, `/thumb/`.
 * If replacing the exe: clone remote `main` commit `7888d2e`, reuse

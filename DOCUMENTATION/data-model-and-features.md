@@ -1,16 +1,17 @@
-# Art Archive — Data Model & Feature Spec
+# MOBILIS — Data Model & Feature Spec
 
 Implementation-ready reference for the native (egui/eframe) replacement of the browser UI.
-Everything below was derived from the files in `C:\art-archive` as they exist on this machine:
+Everything below was derived from the files in `C:\MOBILIS` as they exist on this machine:
 `config.json`, `data/archive.json` (137 KB; 147 items, 21 wiki entries, 0 collections), the six
 backups in `data/backups`, `public/index.html`, `public/app.js` (1,849 lines), `public/styles.css`,
-`server.js` (2,810 lines), `README.md`, `DOCUMENTATION/feature-expansion-and-differentiators.md`,
+`server.js` (2,810 lines, since ported to Rust under `src/`), `README.md`, `DOCUMENTATION/feature-expansion-and-differentiators.md`,
 `scripts/make-thumbs.ps1`, `scripts/make-phash.ps1`, `start.bat`, `.gitignore`, plus spot-checks of
 `data/thumbs`, `data/phash`, and `D:\Archive`.
 
-`art-archive.exe` exists (23 MB) and `start.bat` launches it as a **server on port 8787**, then
-opens the browser. Its Rust source is absent. The native GUI should read/write the same on-disk
-files (and may continue to call the binary's HTTP API if it is kept as a local backend).
+`mobilis.exe` is the single self-contained app binary. Double-clicking it opens the native
+window; `start.bat` launches it as a **server on port 8787** (`mobilis.exe --server`) and
+opens the browser. The Rust source for both modes lives in `src/` in this repository, so
+the native GUI reads/writes the same on-disk files directly.
 
 ---
 
@@ -143,7 +144,7 @@ no category prefix stored); `fandom` appears both as `Fate/Samurai Remnant` and
 
 ### 1.5 Root `config.json`
 
-File lives at the **app root** (`C:\art-archive\config.json`), not under `data/`, and is gitignored.
+File lives at the **app root** (`C:\MOBILIS\config.json`), not under `data/`, and is gitignored.
 `server.js` merges file contents over `DEFAULT_CONFIG`, preserving unknown keys; `PUT /api/config`
 spreads the request body over the current config and then coerces defaults.
 
@@ -324,7 +325,7 @@ Conventions: all `/api/*` JSON responses use `Cache-Control: no-store`; errors a
 | GET | `/api/backup` | — | Attachment `archive-backup-<stamp>.json`, body `{items, collections, wiki}` (from memory). |
 | GET | `/api/backups` | — | `{ backups:[{ name, size, createdAt: ISO or null }] }` (newest first). |
 | GET | `/api/backups/<name>` | Name must match `archive-YYYYMMDD-HHMMSS.json`. | Attachment file; 400 invalid name, 404 missing. |
-| GET | `/api/export` | Query `format=json` (default) or `csv`. | JSON attachment `{app:"art-archive", version:1, exportedAt, items, collections, wiki}` or CSV with columns `id,filename,path,title,fandom,artist,tags,rating,favorite,contentRating,date,addedAt,size,width,height,mime,kind,sourceUrl,sourceHandle,sourceAuthor,sourceText,note,collectionIds`. |
+| GET | `/api/export` | Query `format=json` (default) or `csv`. | JSON attachment `{app:"mobilis", version:1, exportedAt, items, collections, wiki}` or CSV with columns `id,filename,path,title,fandom,artist,tags,rating,favorite,contentRating,date,addedAt,size,width,height,mime,kind,sourceUrl,sourceHandle,sourceAuthor,sourceText,note,collectionIds`. |
 | POST | `/api/import-metadata` | JSON export file (up to 64 MB): `{items?, collections?, wiki?}` or a bare items array. Merges by id/path; adopts files that exist on disk. | `{ok, itemsAdded, itemsUpdated, itemsSkipped, collectionsAdded, collectionsUpdated, wikiAdded, wikiUpdated}`. |
 | POST | `/api/find-source` | JSON `{ id, useUrl?:boolean }` | `{ok, resultsFound, shortRemaining, longRemaining, results:[{similarity, thumbnail, index, title, artist, source, character, extUrl}]}`; 400 for videos, 502 upstream message. Uploads the image to saucenao.com unless `useUrl` with a stored `sourceUrl`. |
 
@@ -359,4 +360,4 @@ Conventions: all `/api/*` JSON responses use `Cache-Control: no-store`; errors a
 10. **Tag identity is loose.** `wikiKey` lowercases, strips one leading `@` and converts whitespace to `_`. Search and alias resolution use that key; therefore series names differing only by `_` vs `/` (e.g. `Fate/Samurai Remnant` vs `Fate_Samurai Remnant`) are **not** considered equal. Tag category comes from `config.tagCategories[tag]`, then the wiki entry type, then membership in known artists/fandoms, else `general`.
 11. **Wiki images are unavailable.** The wiki record's `image`/`imageSource`/`avatarUrl` fields exist and appear in API objects, but no endpoint can set them; all 21 current entries have empty values. Do not promise avatar/artwork editing in the port unless you implement it natively.
 12. **SQLite portability.** If you choose to read `data/archive.db` directly, its schema is `items`/`collections`/`wiki` (`id TEXT PRIMARY KEY, data TEXT NOT NULL`) with whole JSON records in `data`; no migrations needed. Switching backend copies current data across, and automatic backups remain JSON.
-13. **Server shape.** `start.bat` runs `art-archive.exe` minimized as an HTTP server on 8787 (`PORT` override). The binary's Rust source is missing; the native GUI can either reimplement the storage layer directly (recommended) or keep using these HTTP endpoints as a local backend. Either way, preserve `config.json`, `data/archive.json`, `data/thumbs`, `data/phash` and `data/backups`.
+13. **Server shape.** `start.bat` runs `mobilis.exe --server` minimized as an HTTP server on 8787 (`PORT` override). The Rust source is in `src/` (axum; `serve.rs` + `routes_misc.rs`) and the native GUI is `src/desktop_ui.rs`, so the GUI reimplements nothing: it uses the same `store`, `search` and `paths` modules as the server. Either way, preserve `config.json`, `data/archive.json`, `data/thumbs`, `data/phash` and `data/backups`.

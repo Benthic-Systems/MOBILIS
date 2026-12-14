@@ -76,7 +76,8 @@ Use the **🔗 Link** button in the top bar:
    handle. Uncheck anything you don't want.
 3. Fill in series, character tags, rating, notes, etc. — the artist field is prefilled
    with the handle, and the source link is kept automatically.
-4. Click **Import**. Files are saved to `D:\Archive\<series>\<artist>\<filename>`.
+4. Click **Import**. Files are saved under the configured archive folder, laid out by
+   the folder template (by default `<archive>/<series>/<artist>/<filename>`).
 
 X/Twitter pages are JS-walled, so resolving a post uses the public FxTwitter API
 (`api.fxtwitter.com`) to read the original `name=orig` media URL and author handle.
@@ -247,4 +248,4 @@ In **Settings** you can change:
 ## Port
 
 Default port is 8787. Override with the `PORT` environment variable
-(e.g. `set PORT=9000` before running `mobilis.exe`).
+(e.g. `set PORT=9000` before running `mobilis.exe --server`).
