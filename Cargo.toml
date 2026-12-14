@@ -23,6 +23,10 @@ url = "2"
 eframe = "0.29.1"
 egui = "0.29.1"
 
+[target.'cfg(windows)'.build-dependencies]
+# Embed the brand icon as an executable resource (see build.rs).
+winres = "0.1"
+
 [profile.release]
 # Release builds trade longer link times (thin LTO, single codegen unit) for a
 # smaller, faster binary; symbols are stripped to keep the shipped exe lean.

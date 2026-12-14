@@ -103,7 +103,7 @@ pub fn export_csv(db: &Db, destination: &Path) -> Result<(), String> {
 /// moved or written; the caller saves the archive afterwards.
 pub fn import_metadata(db: &mut Db, source: &Path) -> Result<usize, String> {
     let raw =
-        read_json_file(source).ok_or_else(|| "Could not read JSON metadata file".to_string())?;
+        read_json_file(source).ok_or_else(|| "Could not read the JSON metadata file".to_string())?;
     let null = Value::Null;
     // Same incoming-array selection as the server handler: an object
     // contributes its items/collections/wiki arrays, a bare array is items.
@@ -120,7 +120,7 @@ pub fn import_metadata(db: &mut Db, source: &Path) -> Result<usize, String> {
     let collection_values = raw_collections.as_array().map(Vec::as_slice).unwrap_or(&[]);
     let wiki_values = raw_wiki.as_array().map(Vec::as_slice).unwrap_or(&[]);
     if item_values.is_empty() && collection_values.is_empty() && wiki_values.is_empty() {
-        return Err("No items, collections or wiki entries found in the file".to_string());
+        return Err("No items, collections or wiki entries in the file".to_string());
     }
     // adopt_raw_state yields typed records in the same order as the raw arrays,
     // so the raw item values can be zipped back in for presence checks.

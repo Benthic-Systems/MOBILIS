@@ -74,13 +74,31 @@ fn rating_color(rating: &str) -> Color32 {
 /* Theme                                                               */
 /* ------------------------------------------------------------------ */
 
+/// Brand UI faces, embedded so the binary needs no runtime font downloads.
+const INTER_REGULAR: &[u8] = include_bytes!("../assets/branding/fonts/Inter-Regular.ttf");
+const INTER_MEDIUM: &[u8] = include_bytes!("../assets/branding/fonts/Inter-Medium.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/branding/fonts/Inter-SemiBold.ttf");
+const INTER_BOLD: &[u8] = include_bytes!("../assets/branding/fonts/Inter-Bold.ttf");
+/// Display faces, used only for the top-bar wordmark.
+const FRAUNCES_REGULAR: &[u8] = include_bytes!("../assets/branding/fonts/Fraunces-Regular.ttf");
+const FRAUNCES_SEMIBOLD: &[u8] = include_bytes!("../assets/branding/fonts/Fraunces-SemiBold.ttf");
+
+/// Font for the top-bar title / main heading (the only user of the display
+/// family); body text keeps the Proportional/Inter family.
+fn display_font_id(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("display".into()))
+}
+
 /// Browser-matching dark theme: palette, rounding, compact spacing, and the
-/// system UI font when it is available (Segoe UI on Windows).
+/// embedded Inter UI font (with system Segoe UI / CJK fallbacks on Windows).
 fn install_theme(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
+
     #[cfg(target_os = "windows")]
     {
         // The browser uses the system UI font; use the same one when present.
+        // This runs before the Inter faces are prepended, so Segoe UI remains
+        // a fallback rather than taking priority over the brand UI font.
         if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
             fonts
                 .font_data
@@ -93,7 +111,8 @@ fn install_theme(ctx: &egui::Context) {
         }
         // CJK fallbacks: fan-art titles are often Japanese or Chinese and the
         // browser silently borrows the system fonts for them. Yu Gothic covers
-        // Japanese, Microsoft YaHei covers simplified Chinese.
+        // Japanese, Microsoft YaHei covers simplified Chinese. These stay at
+        // the end of the fallback list, after Inter and the egui defaults.
         for (name, file) in [
             ("cjk-yu-gothic", r"C:\Windows\Fonts\YuGothR.ttc"),
             ("cjk-yahei", r"C:\Windows\Fonts\msyh.ttc"),
@@ -110,6 +129,45 @@ fn install_theme(ctx: &egui::Context) {
             }
         }
     }
+
+    // Inter is the UI family. A family is a per-glyph fallback list, so the
+    // system fonts above and egui's defaults below stay reachable: anything
+    // Inter lacks (notably CJK) keeps resolving as before.
+    for (name, bytes) in [
+        ("inter-regular", INTER_REGULAR),
+        ("inter-medium", INTER_MEDIUM),
+        ("inter-semibold", INTER_SEMIBOLD),
+        ("inter-bold", INTER_BOLD),
+    ] {
+        fonts
+            .font_data
+            .insert(name.to_owned(), egui::FontData::from_static(bytes));
+    }
+    let proportional = fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default();
+    // Insert in reverse so the final order is regular, medium, semibold, bold,
+    // then the existing Segoe UI, egui defaults and CJK fallback faces.
+    for name in ["inter-bold", "inter-semibold", "inter-medium", "inter-regular"] {
+        proportional.insert(0, name.to_owned());
+    }
+
+    // Fraunces is registered as a named display family, used only by the
+    // top-bar wordmark. SemiBold is the wordmark face; Regular is its fallback.
+    for (name, bytes) in [
+        ("display-regular", FRAUNCES_REGULAR),
+        ("display-semibold", FRAUNCES_SEMIBOLD),
+    ] {
+        fonts
+            .font_data
+            .insert(name.to_owned(), egui::FontData::from_static(bytes));
+    }
+    fonts.families.insert(
+        egui::FontFamily::Name("display".into()),
+        vec!["display-semibold".to_owned(), "display-regular".to_owned()],
+    );
+
     ctx.set_fonts(fonts);
 
     let mut visuals = egui::Visuals::dark();
@@ -535,12 +593,12 @@ impl DesktopApp {
     fn new(runtime: Option<tokio::runtime::Handle>) -> Self {
         let (db, error, status) = match store::load_state() {
             Ok(db) => {
-                let status = Some(format!("Loaded {} items", db.items.len()));
+                let status = Some(format!("Archive ready · {} items", db.items.len()));
                 (db, None, status)
             }
             Err(err) => (
                 Db::default(),
-                Some(format!("Could not load archive: {err}")),
+                Some(format!("Could not load the archive: {err}")),
                 None,
             ),
         };
@@ -745,7 +803,7 @@ impl DesktopApp {
                     self.selected_id = None;
                     self.tags_edit.clear();
                 }
-                self.status = Some(format!("Rescanned: {} items", db.items.len()));
+                self.status = Some(format!("Archive reloaded · {} items", db.items.len()));
                 self.error = None;
                 self.db = db;
                 self.db_revision += 1;
@@ -765,7 +823,7 @@ impl DesktopApp {
                     self.collection = None;
                 }
             }
-            Err(err) => self.error = Some(format!("Could not rescan archive: {err}")),
+            Err(err) => self.error = Some(format!("Could not rescan the archive: {err}")),
         }
     }
 
@@ -999,7 +1057,7 @@ impl DesktopApp {
         // The desktop window is the only writer while it is open, so a failed
         // try-lock just means "try again".
         let Some(_guard) = store::try_save_lock() else {
-            self.error = Some("Another save is in progress; try again".to_string());
+            self.error = Some("A save is already in progress. Try again.".to_string());
             return;
         };
         store::rotate_backup(&self.db.items, &self.db.collections, &self.db.wiki);
@@ -1013,9 +1071,9 @@ impl DesktopApp {
             Ok(()) => {
                 self.db_revision += 1;
                 self.error = None;
-                self.status = Some(format!("Saved {} items", self.db.items.len()));
+                self.status = Some(format!("Archive saved · {} items", self.db.items.len()));
             }
-            Err(err) => self.error = Some(format!("Could not save archive: {err}")),
+            Err(err) => self.error = Some(format!("Could not save the archive: {err}")),
         }
     }
 
@@ -1033,20 +1091,20 @@ impl DesktopApp {
         let full = match paths::from_stored_path(&root, stored) {
             Ok(full) => full,
             Err(err) => {
-                self.error = Some(format!("Could not resolve stored path: {err}"));
+                self.error = Some(format!("Could not resolve the stored path: {err}"));
                 return;
             }
         };
         if !full.exists() {
-            self.error = Some(format!("File missing: {}", full.display()));
+            self.error = Some(format!("File not found: {}.", full.display()));
             return;
         }
         match reveal_in_explorer(&full) {
             Ok(()) => {
                 self.error = None;
-                self.status = Some(format!("Revealed {}", full.display()));
+                self.status = Some(format!("Revealed {}.", full.display()));
             }
-            Err(err) => self.error = Some(format!("Could not show in folder: {err}")),
+            Err(err) => self.error = Some(format!("Could not show the file in its folder: {err}")),
         }
     }
 
@@ -1057,20 +1115,20 @@ impl DesktopApp {
         let full = match paths::from_stored_path(&root, stored) {
             Ok(full) => full,
             Err(err) => {
-                self.error = Some(format!("Could not resolve stored path: {err}"));
+                self.error = Some(format!("Could not resolve the stored path: {err}"));
                 return;
             }
         };
         if !full.exists() {
-            self.error = Some(format!("File missing: {}", full.display()));
+            self.error = Some(format!("File not found: {}.", full.display()));
             return;
         }
         match open_with_default_app(&full) {
             Ok(()) => {
                 self.error = None;
-                self.status = Some(format!("Opened {}", full.display()));
+                self.status = Some(format!("Opened {}.", full.display()));
             }
-            Err(err) => self.error = Some(format!("Could not open file: {err}")),
+            Err(err) => self.error = Some(format!("Could not open the file: {err}")),
         }
     }
 
@@ -1169,7 +1227,7 @@ impl DesktopApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("+ Add media").strong().color(Color32::WHITE),
+                                    RichText::new("Add media").strong().color(Color32::WHITE),
                                 )
                                 .fill(ACCENT),
                             )
@@ -1180,13 +1238,13 @@ impl DesktopApp {
                                 self.import_dialog = Some(ImportDialogState::new(&default_rating));
                             }
                         }
-                        if ui.button("Link").clicked() {
+                        if ui.button("Link import").clicked() {
                             let default_rating = self.db.config.defaultContentRating.clone();
                             if self.link_dialog.is_none() {
                                 self.link_dialog = Some(LinkDialogState::new(&default_rating));
                             }
                         }
-                        if ui.button("URL").clicked() {
+                        if ui.button("URL import").clicked() {
                             let default_rating = self.db.config.defaultContentRating.clone();
                             if self.url_dialog.is_none() {
                                 let tools: Vec<String> = ["gallery-dl", "yt-dlp"]
@@ -1453,7 +1511,7 @@ impl DesktopApp {
                             }
                         });
                         if collections.is_empty() {
-                            empty_hint(ui, "No collections yet");
+                            empty_hint(ui, "No collections");
                         }
                         for row in &collections {
                             let active = self.collection.as_deref() == Some(row.id.as_str());
@@ -1482,7 +1540,7 @@ impl DesktopApp {
                                         Err(err) => self.error = Some(err),
                                     }
                                 }
-                                if ui.small_button("Delete").clicked() {
+                                if ui.small_button("Delete collection").clicked() {
                                     match crate::desktop_curation::delete_collection(
                                         &mut self.db,
                                         &id,
@@ -1520,7 +1578,7 @@ impl DesktopApp {
                         ui.add_space(18.0);
                         section_head(ui, "SERIES / COPYRIGHT", None);
                         if series.is_empty() {
-                            empty_hint(ui, "No series yet");
+                            empty_hint(ui, "No series");
                         }
                         for (name, count) in &series {
                             let active = self.browse.as_ref()
@@ -1533,7 +1591,7 @@ impl DesktopApp {
                         ui.add_space(18.0);
                         section_head(ui, "CHARACTERS", None);
                         if characters.is_empty() {
-                            empty_hint(ui, "No character tags yet");
+                            empty_hint(ui, "No character tags");
                         }
                         for (name, count) in &characters {
                             let token = format!("char:{name}");
@@ -1546,7 +1604,7 @@ impl DesktopApp {
                         ui.add_space(18.0);
                         section_head(ui, "ARTISTS", None);
                         if artists.is_empty() {
-                            empty_hint(ui, "No artists yet");
+                            empty_hint(ui, "No artists");
                         }
                         for (name, count) in &artists {
                             let active = self.browse.as_ref()
@@ -1559,7 +1617,7 @@ impl DesktopApp {
                         ui.add_space(18.0);
                         section_head(ui, "GENERAL TAGS", None);
                         if general.is_empty() {
-                            empty_hint(ui, "No general tags yet");
+                            empty_hint(ui, "No general tags");
                         }
                         for (name, count) in &general {
                             let token = format!("tag:{name}");
@@ -1600,8 +1658,12 @@ impl DesktopApp {
                     ui.label(RichText::new("✦").size(18.0).color(Color32::WHITE));
                 });
             ui.vertical(|ui| {
-                ui.label(RichText::new("MOBILIS").size(16.0).strong());
-                ui.label(RichText::new("tag-first, local-only").size(11.0).color(MUTED_2));
+                ui.label(
+                    RichText::new("MOBILIS")
+                        .font(display_font_id(16.0))
+                        .strong(),
+                );
+                ui.label(RichText::new("a local art archive").size(11.0).color(MUTED_2));
             });
         });
     }
@@ -1677,7 +1739,7 @@ impl DesktopApp {
                 clicked = Some(id.clone());
             }
             let alias_text = if aliases.is_empty() {
-                "no aliases".to_string()
+                "No aliases".to_string()
             } else {
                 aliases.join(", ")
             };
@@ -1701,7 +1763,7 @@ impl DesktopApp {
 
         ui.separator();
         let Some(id) = self.wiki_entry.clone() else {
-            ui.label("Select an entry to preview it.");
+            ui.label("Select a wiki entry to preview it.");
             return;
         };
         let Some((entry, total)) = self
@@ -1738,7 +1800,7 @@ impl DesktopApp {
                 ui.add(egui::Image::new((texture.id(), size * scale)));
             }
             None => {
-                ui.label(RichText::new("No cached wiki image.").size(11.0).color(MUTED_2));
+                ui.label(RichText::new("No cached image.").size(11.0).color(MUTED_2));
             }
         }
 
@@ -1795,7 +1857,7 @@ impl DesktopApp {
                     save_entry = true;
                 }
                 if ui
-                    .button(RichText::new("Delete entry").color(DANGER))
+                    .button(RichText::new("Delete wiki entry").color(DANGER))
                     .clicked()
                 {
                     delete_entry = true;
@@ -1882,8 +1944,8 @@ impl DesktopApp {
         if matches.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.heading("No matching items");
-                ui.weak("Try a different search or clear the filters.");
+                ui.heading("Nothing matches this view.");
+                ui.weak("Clear the filters or try a different search.");
             });
             return;
         }
@@ -1909,7 +1971,7 @@ impl DesktopApp {
         if matches.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.heading("No matching items");
+                ui.heading("Nothing matches this view.");
             });
             return;
         }
@@ -2387,11 +2449,11 @@ impl DesktopApp {
                                 }
                             });
                         } else {
-                            ui.label("Selected item is no longer in the archive.");
+                            ui.label("This item is no longer in the archive.");
                         }
                     } else {
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Select an item in the grid to view its details.").color(MUTED));
+                        ui.label(RichText::new("Select an item to view its details.").color(MUTED));
                         ui.add_space(4.0);
                         ui.weak("Edits stay in memory until you press Save.");
                     }
@@ -2450,9 +2512,9 @@ impl DesktopApp {
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("Drag & drop images or videos here").size(13.0));
+                            ui.label(RichText::new("Drop images or videos here").size(13.0));
                             ui.label(
-                                RichText::new("dropping a folder scans it recursively")
+                                RichText::new("A folder is scanned, including subfolders.")
                                     .size(11.0)
                                     .color(MUTED_2),
                             );
@@ -2525,7 +2587,7 @@ impl DesktopApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Import").strong().color(Color32::WHITE),
+                                RichText::new("Import files").strong().color(Color32::WHITE),
                             )
                             .fill(ACCENT),
                         )
@@ -2533,7 +2595,7 @@ impl DesktopApp {
                     {
                         import_clicked = true;
                     }
-                    ui.weak("Files are copied into the archive; originals stay put.");
+                    ui.weak("Files are copied into the archive. Originals stay where they are.");
                 });
             });
         if !open {
@@ -2565,7 +2627,7 @@ impl DesktopApp {
                 self.db_revision += 1;
                 self.error = report.errors.first().cloned();
                 self.status = Some(format!(
-                    "Imported {} • {} duplicates • {} skipped • {} errors",
+                    "Import · {} added · {} duplicates · {} skipped · {} errors",
                     report.imported,
                     report.duplicates,
                     report.skipped,
@@ -2596,7 +2658,7 @@ impl DesktopApp {
             self.db_revision += 1;
             self.selected_ids.clear();
             self.status = Some(format!(
-                "Bulk: {} changed, {} deleted",
+                "Bulk edit · {} changed · {} deleted",
                 report.changed, report.deleted
             ));
         }
@@ -2815,14 +2877,14 @@ impl DesktopApp {
                 field(ui, "SauceNAO API key", &mut draft.saucenao_api_key);
                 ui.separator();
                 ui.label(
-                    RichText::new("BACKUP, EXPORT & IMPORT")
+                    RichText::new("Backup, export and import")
                         .size(10.5)
                         .strong()
                         .color(MUTED_2),
                 );
                 let backups = crate::desktop_backup::list_backups();
                 if backups.is_empty() {
-                    ui.weak("No automatic backups yet.");
+                    ui.weak("No backups yet. One is written when you save.");
                 } else {
                     egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
                         for backup in &backups {
@@ -2841,7 +2903,7 @@ impl DesktopApp {
                                             .size(10.0)
                                             .color(MUTED_2),
                                         );
-                                        if ui.small_button("Copy").clicked()
+                                        if ui.small_button("Copy backup").clicked()
                                             && !self.backup_path.trim().is_empty()
                                         {
                                             match crate::desktop_backup::save_backup_copy(
@@ -2850,7 +2912,7 @@ impl DesktopApp {
                                             ) {
                                                 Ok(()) => {
                                                     self.status = Some(format!(
-                                                        "Backup copied to {}",
+                                                        "Backup copied to {}.",
                                                         self.backup_path
                                                     ))
                                                 }
@@ -2887,7 +2949,7 @@ impl DesktopApp {
                             &self.db,
                             Path::new(self.backup_path.trim()),
                         ) {
-                            Ok(()) => self.status = Some("JSON exported".to_string()),
+                            Ok(()) => self.status = Some("JSON exported.".to_string()),
                             Err(err) => self.error = Some(err),
                         }
                     }
@@ -2898,7 +2960,7 @@ impl DesktopApp {
                             &self.db,
                             Path::new(self.backup_path.trim()),
                         ) {
-                            Ok(()) => self.status = Some("CSV exported".to_string()),
+                            Ok(()) => self.status = Some("CSV exported.".to_string()),
                             Err(err) => self.error = Some(err),
                         }
                     }
@@ -2913,7 +2975,7 @@ impl DesktopApp {
                                 self.save();
                                 self.db_revision += 1;
                                 self.status =
-                                    Some(format!("Metadata imported: {total} items"));
+                                    Some(format!("Imported metadata for {total} items."));
                             }
                             Err(err) => self.error = Some(err),
                         }
@@ -2939,8 +3001,8 @@ impl DesktopApp {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "Changing the storage backend writes the whole archive into the new \
-                         store on save; restart the app afterwards.",
+                        "Changing the storage backend rewrites the archive on save. \
+                         Restart the app afterwards.",
                     )
                     .size(10.5)
                     .color(MUTED_2),
@@ -2961,13 +3023,13 @@ impl DesktopApp {
                     self.save();
                     self.db_revision += 1;
                     match config_result {
-                        Ok(()) => self.status = Some(format!("Restored backup {name}")),
+                        Ok(()) => self.status = Some(format!("Backup restored: {name}.")),
                         Err(err) => {
-                            self.error = Some(format!("Restored, but config not saved: {err}"))
+                            self.error = Some(format!("Backup restored, but settings were not saved: {err}"))
                         }
                     }
                 }
-                Err(err) => self.error = Some(format!("Could not restore backup: {err}")),
+                Err(err) => self.error = Some(format!("Could not restore the backup: {err}")),
             }
         }
         if save_clicked {
@@ -2983,12 +3045,12 @@ impl DesktopApp {
                                 self.save();
                             }
                             self.status = Some(if backend_changed {
-                                "Settings saved; archive migrated to the new backend".to_string()
+                                "Settings saved. Archive moved to the new backend.".to_string()
                             } else {
                                 "Settings saved".to_string()
                             });
                         }
-                        Err(err) => self.error = Some(format!("Could not save settings: {err}")),
+                        Err(err) => self.error = Some(format!("Could not save the settings: {err}")),
                     }
                 }
                 Err(err) => self.error = Some(err),
@@ -3048,7 +3110,7 @@ impl DesktopApp {
                     if self.phash_pending == 0 {
                         self.save();
                         self.db_revision += 1;
-                        self.status = Some("Fingerprint scan finished".to_string());
+                        self.status = Some("Fingerprint scan finished.".to_string());
                     }
                 }
                 JobResult::UrlDownloaded { work_dir, code, tail } => {
@@ -3076,7 +3138,7 @@ impl DesktopApp {
                         }
                     }
                     self.status = Some(format!(
-                        "URL import: {} imported • {} duplicates • {} errors",
+                        "URL import · {} added · {} duplicates · {} errors",
                         report.imported,
                         report.duplicates,
                         report.errors.len()
@@ -3095,7 +3157,7 @@ impl DesktopApp {
                     self.sauce_loading = false;
                     match result {
                         Ok(value) => self.sauce_results = Some((id, value)),
-                        Err(err) => self.error = Some(format!("SauceNAO: {err}")),
+                        Err(err) => self.error = Some(format!("Could not search SauceNAO: {err}")),
                     }
                 }
             }
@@ -3204,7 +3266,7 @@ impl DesktopApp {
             }
         }
         self.status = Some(format!(
-            "Link import: {imported} imported • {duplicates} duplicates • {} errors",
+            "Link import · {imported} added · {duplicates} duplicates · {} errors",
             errors.len()
         ));
         if let Some(first) = errors.first() {
@@ -3236,7 +3298,7 @@ impl DesktopApp {
                     );
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Fetch").clicked()
+                    if ui.button("Fetch preview").clicked()
                         && !dialog.url.trim().is_empty()
                         && !dialog.loading
                     {
@@ -3422,11 +3484,11 @@ impl DesktopApp {
                     if dialog.tools.is_empty() {
                         ui.colored_label(
                             DANGER,
-                            "Neither gallery-dl nor yt-dlp was found on PATH.",
+                            "Neither gallery-dl nor yt-dlp is on PATH.",
                         );
                     } else {
                         ui.weak(format!(
-                            "will run: {}",
+                            "Will run: {}",
                             dialog.effective_tool().unwrap_or_default()
                         ));
                     }
@@ -3461,7 +3523,7 @@ impl DesktopApp {
                         .add_enabled(
                             can_run,
                             egui::Button::new(
-                                RichText::new("Download & import")
+                                RichText::new("Download and import")
                                     .strong()
                                     .color(Color32::WHITE),
                             )
@@ -3475,7 +3537,9 @@ impl DesktopApp {
                         ui.spinner();
                         ui.label("Downloading…");
                     }
-                    ui.weak("Downloads into data/downloads, imports, then removes the temp folder.");
+                    ui.weak(
+                        "Downloads to data/downloads, imports the files, then removes the temporary folder.",
+                    );
                 });
             });
         if !open {
@@ -3655,7 +3719,7 @@ impl DesktopApp {
         let mut open = true;
         let mut send = false;
         let mut cancel = false;
-        egui::Window::new("Send to SauceNAO?")
+        egui::Window::new("Send this file to SauceNAO?")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -3663,8 +3727,8 @@ impl DesktopApp {
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new(
-                        "MOBILIS will ask saucenao.com - a third-party reverse-image \
-                         service - where this file came from.",
+                        "Send this file to saucenao.com, a third-party reverse-image \
+                         service, to look for its source.",
                     )
                     .size(12.5),
                 );
@@ -3676,7 +3740,7 @@ impl DesktopApp {
                 );
                 ui.label(
                     RichText::new(
-                        "Only this image is uploaded; nothing else from your archive leaves your PC.",
+                        "Only this file is sent. Nothing else from your archive leaves this PC.",
                     )
                     .size(11.0)
                     .color(MUTED_2),
@@ -3686,7 +3750,7 @@ impl DesktopApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Send").strong().color(Color32::WHITE),
+                                RichText::new("Send file").strong().color(Color32::WHITE),
                             )
                             .fill(ACCENT),
                         )
@@ -3710,7 +3774,7 @@ impl DesktopApp {
         let root = paths::resolve_archive_root(&self.db.config);
         match paths::from_stored_path(&root, &stored) {
             Ok(full) => self.spawn_sauce(ctx, id, full, filename, mime),
-            Err(err) => self.error = Some(format!("Could not resolve stored path: {err}")),
+            Err(err) => self.error = Some(format!("Could not resolve the stored path: {err}")),
         }
     }
 
@@ -3742,7 +3806,7 @@ impl DesktopApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Yes, move the files").color(Color32::WHITE),
+                                    RichText::new("Move files to the new layout").color(Color32::WHITE),
                                 )
                                 .fill(DANGER),
                             )
@@ -3753,7 +3817,7 @@ impl DesktopApp {
                             self.db_revision += 1;
                             self.reorganize_confirm = false;
                             self.status = Some(format!(
-                                "Reorganized: {} moved, {} unchanged, {} errors",
+                                "Reorganize · {} moved · {} unchanged · {} errors",
                                 report.moved,
                                 report.unchanged,
                                 report.errors.len()
@@ -3766,7 +3830,7 @@ impl DesktopApp {
                             self.reorganize_confirm = false;
                         }
                     });
-                } else if ui.button("Reorganize…").clicked() {
+                } else if ui.button("Reorganize files…").clicked() {
                     self.reorganize_confirm = true;
                 }
 
@@ -3790,7 +3854,7 @@ impl DesktopApp {
                         self.rename_rows =
                             crate::desktop_files::rename_preview(&self.db, &self.rename_template);
                     }
-                    if ui.button("Apply").clicked() && !self.rename_rows.is_empty() {
+                    if ui.button("Apply rename").clicked() && !self.rename_rows.is_empty() {
                         let report =
                             crate::desktop_files::rename_apply(&mut self.db, &self.rename_rows);
                         let _ = crate::desktop_import::save_archive(&self.db);
@@ -3852,7 +3916,7 @@ impl DesktopApp {
                         }
                         if phash_pending > 0 {
                             ui.spinner();
-                            ui.label(format!("{phash_pending} left"));
+                            ui.label(format!("{phash_pending} images left"));
                         }
                     });
                     ui.separator();

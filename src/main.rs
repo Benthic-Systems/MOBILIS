@@ -85,13 +85,13 @@ fn acquire_instance_guard() -> Result<InstanceGuard, String> {
             let handle = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
             if handle == 0 {
                 return Err(format!(
-                    "Could not create the single-instance lock (Win32 error {})",
+                    "Could not start MOBILIS: the single-instance lock failed (Win32 error {}).",
                     GetLastError()
                 ));
             }
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 CloseHandle(handle);
-                return Err("MOBILIS is already running".to_string());
+                return Err("MOBILIS is already running. Close the other window first.".to_string());
             }
             Ok(InstanceGuard { handle })
         }
@@ -108,7 +108,7 @@ fn acquire_instance_guard() -> Result<InstanceGuard, String> {
         if let Ok(text) = fs::read_to_string(&path) {
             if let Ok(pid) = text.trim().parse::<u32>() {
                 if pid != std::process::id() && pid_alive(pid) {
-                    return Err("MOBILIS is already running".to_string());
+                    return Err("MOBILIS is already running. Close the other window first.".to_string());
                 }
             }
         }
