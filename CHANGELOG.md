@@ -47,6 +47,13 @@ All notable changes to MOBILIS. The format is based on
 - The Node HTTP server (replaced by the Rust axum port).
 - The superseded standalone `desktop/` prototype crate.
 
+## [2.0.0-rc.1] - 2026-12-14
+
+First release candidate of the native-only MOBILIS: the egui desktop window is
+the whole app (browser dashboard, server mode and the Danbooru-compatible API
+are removed), with a per-user Windows installer and a portable ZIP. The
+detailed list of changes since 1.0.0 is in [Unreleased] above.
+
 ## [1.0.0] - 2026-12-13
 
 - First Rust release: complete axum port of the Node server, JSON and SQLite

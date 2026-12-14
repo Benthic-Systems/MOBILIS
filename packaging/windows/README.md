@@ -8,7 +8,7 @@ tag-driven `Release` workflow:
 
 The version is **never** hardcoded here. It comes from `[package].version` in
 `Cargo.toml` and is passed in full, including any pre-release suffix (for
-example `1.0.0-rc.1`), so installer names and ZIP names match the Cargo
+example `2.0.0-rc.1`), so installer names and ZIP names match the Cargo
 version exactly.
 
 ## Design (and why it must stay this way)
@@ -23,7 +23,7 @@ next to that root. A `Program Files` install would break that model, so:
 - Start Menu shortcut, plus an optional desktop shortcut (`desktopicon` task).
 - Post-install "Launch MOBILIS" run entry.
 - `Compression=lzma2`, `SolidCompression=yes`, `WizardStyle=modern`.
-- `OutputBaseFilename=MOBILIS-setup-{#AppVersion}` → e.g. `MOBILIS-setup-1.0.0-rc.1.exe`.
+- `OutputBaseFilename=MOBILIS-setup-{#AppVersion}` → e.g. `MOBILIS-setup-2.0.0-rc.1.exe`.
 
 The branding icon at `assets/branding/icon/mobilis.ico` is optional. The script
 guards it with `#if FileExists(IconFile)`; if it is missing, the build still
@@ -50,10 +50,10 @@ With Inno Setup 6 installed (`ISCC.exe`, typically
 
 ```bat
 cd C:\MOBILIS\packaging\windows
-"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.0.0-rc.1 mobilis.iss
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=2.0.0-rc.1 mobilis.iss
 ```
 
-The result is `packaging\windows\Output\MOBILIS-setup-1.0.0-rc.1.exe`. Build
+The result is `packaging\windows\Output\MOBILIS-setup-2.0.0-rc.1.exe`. Build
 the binary first with `cargo build --release` from the repository root; the
 script reads `..\..\target\release\mobilis.exe` by default.
 
@@ -61,7 +61,7 @@ Working from a different directory? Pass absolute paths so `FileExists` and
 `[Files]` resolve identically:
 
 ```bat
-ISCC.exe /DAppVersion=1.0.0-rc.1 ^
+ISCC.exe /DAppVersion=2.0.0-rc.1 ^
   /DMyAppExePath=C:\MOBILIS\target\release\mobilis.exe ^
   /DIconFile=C:\MOBILIS\assets\branding\icon\mobilis.ico ^
   C:\MOBILIS\packaging\windows\mobilis.iss
@@ -72,8 +72,8 @@ ISCC.exe /DAppVersion=1.0.0-rc.1 ^
 `.github/workflows/release.yml` reads `[package].version` from `Cargo.toml`,
 checks that the pushed tag is exactly `v<that version>`, then calls ISCC with
 `/DAppVersion=<full version>`. No parsing or suffix stripping happens: a
-`1.0.0-rc.1` Cargo version becomes a `v1.0.0-rc.1` tag,
-`MOBILIS-setup-1.0.0-rc.1.exe`, and `mobilis-1.0.0-rc.1-portable.zip`. The
+`2.0.0-rc.1` Cargo version becomes a `v2.0.0-rc.1` tag,
+`MOBILIS-setup-2.0.0-rc.1.exe`, and `mobilis-2.0.0-rc.1-portable.zip`. The
 release is published with `prerelease: true` for `rc` tags.
 
 See [DOCUMENTATION/installer.md](../../DOCUMENTATION/installer.md) for the

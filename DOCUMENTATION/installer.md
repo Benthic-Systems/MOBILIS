@@ -3,7 +3,7 @@
 MOBILIS is a single-user, offline, native Windows app. Every release (including
 release candidates) ships two artifacts: a per-user **installer** and a
 **portable ZIP**. Pre-releases are tagged `vX.Y.Z-rc.N` (for example
-`v1.0.0-rc.1`) and published as GitHub prereleases; they are not marked
+`v2.0.0-rc.1`) and published as GitHub prereleases; they are not marked
 "latest".
 
 ## Installer vs portable
@@ -100,13 +100,13 @@ Stable releases are promoted only after at least one release candidate. The
 pushed; it never creates the tag itself.
 
 1. **Version** — bump `[package].version` in `Cargo.toml` to the full version
-   including the suffix, e.g. `1.0.0-rc.1`. Do not strip `-rc.1` anywhere;
-   it flows into `AppVersion`, `MOBILIS-setup-1.0.0-rc.1.exe` and
-   `mobilis-1.0.0-rc.1-portable.zip`. (The parent/maintainer owns this edit.)
-2. **Changelog** — add the matching `## [1.0.0-rc.1]` entry to `CHANGELOG.md`.
+   including the suffix, e.g. `2.0.0-rc.1`. Do not strip `-rc.1` anywhere;
+   it flows into `AppVersion`, `MOBILIS-setup-2.0.0-rc.1.exe` and
+   `mobilis-2.0.0-rc.1-portable.zip`. (The parent/maintainer owns this edit.)
+2. **Changelog** — add the matching `## [2.0.0-rc.1]` entry to `CHANGELOG.md`.
 3. **Commit and push** those changes to `main`.
-4. **Tag on main** — `git tag v1.0.0-rc.1` (the tag must be exactly `v` plus the
-   Cargo version), then `git push origin v1.0.0-rc.1`.
+4. **Tag on main** — `git tag v2.0.0-rc.1` (the tag must be exactly `v` plus the
+   Cargo version), then `git push origin v2.0.0-rc.1`.
 5. **Workflow** — builds `mobilis.exe`, the portable ZIP, the Inno installer
    (Inno Setup 6 installed via `choco install innosetup -y`), and
    `SHA256SUMS.txt`, then uploads all four to the GitHub Release. `rc` tags are

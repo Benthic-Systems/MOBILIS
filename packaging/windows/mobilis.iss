@@ -22,7 +22,7 @@
 #define MyAppExeName "mobilis.exe"
 
 ; CI passes the FULL Cargo.toml version, including any pre-release suffix:
-;   ISCC.exe /DAppVersion=1.0.0-rc.1 packaging\windows\mobilis.iss
+;   ISCC.exe /DAppVersion=2.0.0-rc.1 packaging\windows\mobilis.iss
 ; That value flows into AppVersion and OutputBaseFilename unchanged. The
 ; fallback below is for local experiments only - never ship a build made
 ; with it.

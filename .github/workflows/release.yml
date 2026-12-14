@@ -1,15 +1,15 @@
 # MOBILIS - Windows pre-release (tag-driven)
 #
-# This workflow is used for release candidates first (e.g. v1.0.0-rc.1) and
+# This workflow is used for release candidates first (e.g. v2.0.0-rc.1) and
 # later for the stable tag (e.g. v1.0.0). See DOCUMENTATION/installer.md.
 #
 # Human checklist before this workflow runs:
 #   1. Bump `version` in Cargo.toml to the FULL version, including the
-#      pre-release suffix (e.g. 1.0.0-rc.1). Do not strip the suffix.
+#      pre-release suffix (e.g. 2.0.0-rc.1). Do not strip the suffix.
 #   2. Add the matching entry to CHANGELOG.md.
 #   3. Commit and push those changes to main.
-#   4. Tag on main: git tag v1.0.0-rc.1  (tag must be "v" + Cargo.toml version).
-#   5. Push the tag: git push origin v1.0.0-rc.1
+#   4. Tag on main: git tag v2.0.0-rc.1  (tag must be "v" + Cargo.toml version).
+#   5. Push the tag: git push origin v2.0.0-rc.1
 #
 # Pushing a `v*` tag triggers this workflow. It never creates the tag itself.
 # The version is read from Cargo.toml (not parsed off the tag) and passed to
