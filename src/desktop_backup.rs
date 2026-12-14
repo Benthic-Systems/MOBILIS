@@ -13,6 +13,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::http::items_to_csv;
+use crate::models::Item;
 use crate::paths::backup_dir;
 use crate::state::Db;
 use crate::store::{
@@ -186,6 +187,9 @@ pub fn import_metadata(db: &mut Db, source: &Path) -> Result<usize, String> {
     // Items: (id && find-by-id) || (path && find-by-path) || adopt.
     // Only the metadata fields the server refreshes are overwritten on a
     // match; file-derived fields (path, size, dimensions, hash, ...) stay.
+    // Adopted records are inserted as a block afterwards, keeping the
+    // exported order (inserting each at 0 inside the loop reversed it).
+    let mut adopted_items: Vec<Item> = Vec::new();
     for (index, incoming) in items.into_iter().enumerate() {
         let existing = if incoming.id.is_empty() {
             None
@@ -229,9 +233,12 @@ pub fn import_metadata(db: &mut Db, source: &Path) -> Result<usize, String> {
             None => {
                 let mut adopted = incoming;
                 adopted.collectionIds = collection_ids;
-                db.items.insert(0, adopted);
+                adopted_items.push(adopted);
             }
         }
+    }
+    for item in adopted_items.into_iter().rev() {
+        db.items.insert(0, item);
     }
     Ok(db.items.len())
 }

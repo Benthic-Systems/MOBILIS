@@ -257,11 +257,15 @@ pub async fn import_folder(state: &AppState, _query: &Query, req: Request<Body>)
             if tokio::fs::rename(file, &full).await.is_err() {
                 if let Err(error) = async {
                     tokio::fs::copy(file, &full).await?;
-                    let _ = tokio::fs::remove_file(file).await;
+                    // The source must be gone before the item is imported;
+                    // otherwise the archive gets a second copy of it.
+                    tokio::fs::remove_file(file).await?;
                     Ok::<(), std::io::Error>(())
                 }
                 .await
                 {
+                    // Undo the copy: the source file stays authoritative.
+                    let _ = tokio::fs::remove_file(&full).await;
                     errors.push(json!({ "file": file_string, "error": error.to_string() }));
                     continue;
                 }
@@ -697,7 +701,10 @@ pub async fn reorganize(state: &AppState, _query: &Query, _req: Request<Body>) -
                 if let Some(parent) = new_full.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                std::fs::rename(&old_full, &new_full).map_err(|e| e.to_string())
+                // Same move semantics as the desktop path: a cross-device
+                // rename falls back to copy + remove, with the copy undone
+                // when the source cannot be removed.
+                crate::desktop_files::move_file(&old_full, &new_full)
             })();
             match outcome {
                 Ok(()) => {
@@ -957,11 +964,12 @@ pub async fn config(state: &AppState, _query: &Query, req: Request<Body>) -> Res
     if let Err(error) = std::fs::create_dir_all(&root) {
         return AppError::Msg(error.to_string()).into();
     }
-    state.db.write().await.config = config.clone();
-    // await saveConfig()
+    // Persist first: if the config write fails, the in-memory backend must not
+    // diverge from config.json.
     if let Err(message) = save_config(&config) {
         return AppError::Msg(message).into();
     }
+    state.db.write().await.config = config.clone();
     send_json(200, &json!({ "ok": true, "config": serde_json::to_value(&config).unwrap_or(Value::Object(Map::new())) }))
 }
 
@@ -1726,25 +1734,58 @@ pub async fn item_action(state: &AppState, id: &str, method: &Method, req: Reque
             let body = read_json_body(req.into_body(), JSON_BODY_LIMIT).await.unwrap_or(Value::Object(Map::new()));
             let mut db = state.db.write().await;
             // if (body.deleteFile === true) — strict; fromStoredPath errors bubble up as 500.
-            if body.get("deleteFile").and_then(Value::as_bool) == Some(true) {
+            let delete_file = body.get("deleteFile").and_then(Value::as_bool) == Some(true);
+            // Stage the media file instead of unlinking it immediately: the
+            // entry keeps pointing at a real file until the metadata save
+            // succeeded, and a failed save can roll everything back.
+            let mut staged: Option<(PathBuf, PathBuf)> = None;
+            if delete_file {
                 let root = resolve_archive_root(&db.config);
                 let full = match from_stored_path(&root, &db.items[index].path) {
                     Ok(full) => full,
                     Err(message) => return AppError::Msg(message).into(),
                 };
-                // unlink(...).catch(() => {}) — ignore missing files.
-                let _ = std::fs::remove_file(&full);
+                if full.exists() {
+                    let name = full
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "file".to_string());
+                    let staged_path =
+                        full.with_file_name(format!(".{name}.deleting-{}", file_stamp()));
+                    if let Err(error) = std::fs::rename(&full, &staged_path) {
+                        return AppError::Msg(format!("Could not remove file: {error}")).into();
+                    }
+                    staged = Some((full, staged_path));
+                }
             }
             // await fsp.unlink(thumbPathFor(item.id)).catch(() => {});
             let _ = std::fs::remove_file(crate::serve::thumb_path_for(id));
             // thumbKnownBad.delete(item.id)
             state.thumb_known_bad.lock().unwrap().remove(id);
-            db.items.remove(index);
+            let removed = db.items.remove(index);
             drop(db);
-            if let Err(message) = save_data(state).await {
-                return AppError::Msg(message).into();
+            match save_data(state).await {
+                Ok(()) => {
+                    // Metadata is durable: now really drop the staged file.
+                    if let Some((_, staged_path)) = &staged {
+                        let _ = std::fs::remove_file(staged_path);
+                    }
+                    send_json(200, &json!({ "ok": true }))
+                }
+                Err(message) => {
+                    // Put the file and the in-memory entry back: on disk the
+                    // old metadata is still authoritative.
+                    if let Some((original, staged_path)) = &staged {
+                        let _ = std::fs::rename(staged_path, original);
+                    }
+                    let mut db = state.db.write().await;
+                    if !db.items.iter().any(|item| item.id == removed.id) {
+                        let at = index.min(db.items.len());
+                        db.items.insert(at, removed);
+                    }
+                    AppError::Msg(message).into()
+                }
             }
-            send_json(200, &json!({ "ok": true }))
         }
         _ => json_error(404, "Unknown endpoint"),
     }

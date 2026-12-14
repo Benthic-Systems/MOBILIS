@@ -395,19 +395,34 @@ fn token_value(tokens: &Tokens, key: &str) -> Option<String> {
 }
 
 /// Move one file, falling back to copy+remove when a cross-device rename is
-/// rejected. If the copy succeeds but removing the source fails, the error is
-/// reported and the caller keeps the original path in `Db`; no media is lost.
-fn move_file(source: &Path, destination: &Path) -> Result<(), String> {
+/// rejected. The copy lands under a temp name and is renamed into place, and
+/// a failed source removal undoes the copy, so no orphan is left behind.
+pub(crate) fn move_file(source: &Path, destination: &Path) -> Result<(), String> {
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    match std::fs::rename(source, destination) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            std::fs::copy(source, destination).map_err(|error| error.to_string())?;
-            std::fs::remove_file(source).map_err(|error| error.to_string())
-        }
+    if std::fs::rename(source, destination).is_ok() {
+        return Ok(());
     }
+    let name = destination
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let temp = destination.with_file_name(format!(".{name}.moving-{}", std::process::id()));
+    if let Err(error) = std::fs::copy(source, &temp) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.to_string());
+    }
+    if let Err(error) = std::fs::rename(&temp, destination) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.to_string());
+    }
+    if let Err(error) = std::fs::remove_file(source) {
+        // Keep the original metadata path valid: undo the copy.
+        let _ = std::fs::remove_file(destination);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 /// Friendly label for an error string: the filename, or the id when the
