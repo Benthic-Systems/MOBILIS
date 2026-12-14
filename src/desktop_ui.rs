@@ -38,27 +38,27 @@ const CARD_GAP: f32 = 14.0;
 const SEARCH_FIELD: &str = "desktop_search_field";
 
 /* ------------------------------------------------------------------ */
-/* Palette — copied from public/styles.css :root                        */
+/* Palette — MOBILIS brand palette (Abyss & bioluminescence)          */
 /* ------------------------------------------------------------------ */
 
-const BG: Color32 = Color32::from_rgb(0x0d, 0x0f, 0x14);
-const SIDEBAR_BG: Color32 = Color32::from_rgb(0x12, 0x15, 0x1c);
-const PANEL: Color32 = Color32::from_rgb(0x17, 0x1b, 0x24);
-const PANEL_2: Color32 = Color32::from_rgb(0x1d, 0x22, 0x2d);
-const BORDER: Color32 = Color32::from_rgb(0x26, 0x2c, 0x39);
-const TEXT: Color32 = Color32::from_rgb(0xe8, 0xeb, 0xf2);
-const MUTED: Color32 = Color32::from_rgb(0x8b, 0x93, 0xa7);
-const MUTED_2: Color32 = Color32::from_rgb(0x62, 0x6b, 0x7e);
-const ACCENT: Color32 = Color32::from_rgb(0x8b, 0x6c, 0xff);
-const ACCENT_2: Color32 = Color32::from_rgb(0xff, 0x6b, 0x9d);
-const ACCENT_TEXT: Color32 = Color32::from_rgb(0xc7, 0xb8, 0xff);
+const BG: Color32 = Color32::from_rgb(0x07, 0x10, 0x16);
+const SIDEBAR_BG: Color32 = Color32::from_rgb(0x0a, 0x16, 0x1d);
+const PANEL: Color32 = Color32::from_rgb(0x0f, 0x1e, 0x26);
+const PANEL_2: Color32 = Color32::from_rgb(0x15, 0x27, 0x31);
+const BORDER: Color32 = Color32::from_rgb(0x1f, 0x35, 0x40);
+const TEXT: Color32 = Color32::from_rgb(0xe6, 0xee, 0xf2);
+const MUTED: Color32 = Color32::from_rgb(0x8f, 0xa4, 0xb0);
+const MUTED_2: Color32 = Color32::from_rgb(0x5f, 0x76, 0x84);
+const ACCENT: Color32 = Color32::from_rgb(0x35, 0xd0, 0xc0);
+const ACCENT_TEXT: Color32 = Color32::from_rgb(0x9f, 0xf0, 0xe4);
+const ACCENT_2: Color32 = Color32::from_rgb(0x7f, 0xe0, 0xc3);
 const GOLD: Color32 = Color32::from_rgb(0xff, 0xc8, 0x57);
 const DANGER: Color32 = Color32::from_rgb(0xff, 0x5c, 0x7a);
 const GREEN: Color32 = Color32::from_rgb(0x4e, 0xcb, 0x8f);
 const STAR_OFF: Color32 = Color32::from_rgb(0x3b, 0x41, 0x50);
 
 fn accent_bg(alpha: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(0x8b, 0x6c, 0xff, alpha)
+    Color32::from_rgba_unmultiplied(0x35, 0xd0, 0xc0, alpha)
 }
 
 fn rating_color(rating: &str) -> Color32 {
@@ -4139,7 +4139,7 @@ fn filter_row(
 ) -> bool {
     let response = egui::Frame::none()
         .fill(if active {
-            Color32::from_rgba_unmultiplied(0xff, 0x6b, 0x9d, 22)
+            Color32::from_rgba_unmultiplied(0x7f, 0xe0, 0xc3, 22)
         } else {
             Color32::TRANSPARENT
         })
@@ -4184,10 +4184,10 @@ fn empty_hint(ui: &mut egui::Ui, text: &str) {
 
 fn chip(ui: &mut egui::Ui, label: &str) -> bool {
     let response = egui::Frame::none()
-        .fill(Color32::from_rgba_unmultiplied(0x8b, 0x6c, 0xff, 36))
+        .fill(accent_bg(36))
         .stroke(egui::Stroke::new(
             1.0_f32,
-            Color32::from_rgba_unmultiplied(0x8b, 0x6c, 0xff, 90),
+            accent_bg(90),
         ))
         .rounding(20.0)
         .inner_margin(vec2(10.0, 3.0))
