@@ -261,3 +261,10 @@ Default port is 8787. Override with the `PORT` environment variable
 ## License
 
 MIT © 2026 redivonaut. See [LICENSE](LICENSE).
+
+## Contributing
+
+Build prerequisites, the module map and conventions are in
+[CONTRIBUTING.md](CONTRIBUTING.md). Release history is in
+[CHANGELOG.md](CHANGELOG.md), and common fixes are in
+[DOCUMENTATION/troubleshooting.md](DOCUMENTATION/troubleshooting.md).

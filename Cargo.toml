@@ -2,6 +2,7 @@
 name = "mobilis"
 version = "1.0.0"
 edition = "2021"
+rust-version = "1.89"
 description = "MOBILIS - local, offline art archive (native desktop app and HTTP server)"
 license = "MIT"
 repository = "https://github.com/redivonaut/MOBILIS"
