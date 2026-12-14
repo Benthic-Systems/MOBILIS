@@ -223,7 +223,6 @@ runs on main's Tokio runtime from a background channel, so the window never
 blocks. The following browser/server features are **not yet** in the native
 GUI:
 
-- [ ] **URL imports** — downloader-based imports (`gallery-dl` / `yt-dlp`)
 - [ ] **Video playback** — video items show a placeholder; only images preview
 - [ ] **SauceNAO** — "Find source" reverse-image search
 - [ ] **Danbooru API** — the read-only `/danbooru/v1/posts.json` HTTP API exists

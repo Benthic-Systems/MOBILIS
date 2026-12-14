@@ -346,6 +346,11 @@ enum JobResult {
         id: String,
         phash: Option<String>,
     },
+    UrlDownloaded {
+        work_dir: PathBuf,
+        code: Option<i32>,
+        tail: String,
+    },
 }
 
 /// State of the native Link import window.
@@ -382,6 +387,47 @@ impl LinkDialogState {
             tags: String::new(),
             content_rating: default_rating.to_string(),
             note: String::new(),
+        }
+    }
+}
+
+/// State of the native URL download window (`gallery-dl` / `yt-dlp`).
+struct UrlDialogState {
+    url: String,
+    /// "auto", "gallery-dl" or "yt-dlp".
+    tool: String,
+    /// Tools found on PATH when the window was opened.
+    tools: Vec<String>,
+    running: bool,
+    fandom: String,
+    artist: String,
+    tags: String,
+    content_rating: String,
+    note: String,
+}
+
+impl UrlDialogState {
+    fn new(default_rating: &str, tools: Vec<String>) -> Self {
+        Self {
+            url: String::new(),
+            tool: "auto".to_string(),
+            tools,
+            running: false,
+            fandom: String::new(),
+            artist: String::new(),
+            tags: String::new(),
+            content_rating: default_rating.to_string(),
+            note: String::new(),
+        }
+    }
+
+    /// The tool that will actually run: the explicit choice, or the first
+    /// detected one.
+    fn effective_tool(&self) -> Option<String> {
+        if self.tool == "auto" {
+            self.tools.first().cloned()
+        } else {
+            Some(self.tool.clone())
         }
     }
 }
@@ -427,6 +473,8 @@ struct DesktopApp {
     import_dialog: Option<ImportDialogState>,
     /// Link-import window state.
     link_dialog: Option<LinkDialogState>,
+    /// URL download window state.
+    url_dialog: Option<UrlDialogState>,
     /// Tokio handle for network jobs; `None` outside an async runtime.
     runtime: Option<tokio::runtime::Handle>,
     jobs_tx: std::sync::mpsc::Sender<JobResult>,
@@ -501,6 +549,7 @@ impl DesktopApp {
             preview: None,
             import_dialog: None,
             link_dialog: None,
+            url_dialog: None,
             runtime,
             jobs_tx,
             jobs_rx,
@@ -1091,6 +1140,18 @@ impl DesktopApp {
                             let default_rating = self.db.config.defaultContentRating.clone();
                             if self.link_dialog.is_none() {
                                 self.link_dialog = Some(LinkDialogState::new(&default_rating));
+                            }
+                        }
+                        if ui.button("URL").clicked() {
+                            let default_rating = self.db.config.defaultContentRating.clone();
+                            if self.url_dialog.is_none() {
+                                let tools: Vec<String> = ["gallery-dl", "yt-dlp"]
+                                    .iter()
+                                    .filter(|tool| downloader_available(tool))
+                                    .map(|tool| tool.to_string())
+                                    .collect();
+                                self.url_dialog =
+                                    Some(UrlDialogState::new(&default_rating, tools));
                             }
                         }
                         if ui.button("Rescan").clicked() {
@@ -2727,6 +2788,46 @@ impl DesktopApp {
                         self.status = Some("Fingerprint scan finished".to_string());
                     }
                 }
+                JobResult::UrlDownloaded { work_dir, code, tail } => {
+                    if let Some(dialog) = &mut self.url_dialog {
+                        dialog.running = false;
+                    }
+                    let Some(dialog) = &self.url_dialog else {
+                        let _ = std::fs::remove_dir_all(&work_dir);
+                        continue;
+                    };
+                    let meta = ImportMeta {
+                        fandom: dialog.fandom.trim().to_string(),
+                        artist: dialog.artist.trim().to_string(),
+                        tags: dialog.tags.clone(),
+                        content_rating: dialog.content_rating.clone(),
+                        note: dialog.note.clone(),
+                    };
+                    let files = scan_folder(&work_dir, true);
+                    let report = import_files(&mut self.db, Some(&work_dir), &files, &meta);
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    if report.imported > 0 {
+                        match crate::desktop_import::save_archive(&self.db) {
+                            Ok(()) => self.db_revision += 1,
+                            Err(err) => self.error = Some(err),
+                        }
+                    }
+                    self.status = Some(format!(
+                        "URL import: {} imported • {} duplicates • {} errors",
+                        report.imported,
+                        report.duplicates,
+                        report.errors.len()
+                    ));
+                    if let Some(first) = report.errors.first() {
+                        self.error = Some(first.clone());
+                    }
+                    if code != Some(0) {
+                        self.error = Some(format!(
+                            "Downloader exited with {code:?}: {tail}"
+                        ));
+                    }
+                    self.url_dialog = None;
+                }
             }
         }
         if finish_import {
@@ -3017,10 +3118,146 @@ impl DesktopApp {
         }
     }
 
+    /// Native URL download window (gallery-dl / yt-dlp).
+    fn url_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.url_dialog.as_mut() else {
+            return;
+        };
+        let mut open = true;
+        let mut download_clicked = false;
+        egui::Window::new("URL import")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("URL");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dialog.url)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("https://example.com/post/123"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Downloader");
+                    egui::ComboBox::from_id_salt("url_tool")
+                        .selected_text(dialog.tool.clone())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut dialog.tool, "auto".to_string(), "auto");
+                            for tool in &dialog.tools {
+                                ui.selectable_value(&mut dialog.tool, tool.clone(), tool);
+                            }
+                        });
+                    if dialog.tools.is_empty() {
+                        ui.colored_label(
+                            DANGER,
+                            "Neither gallery-dl nor yt-dlp was found on PATH.",
+                        );
+                    } else {
+                        ui.weak(format!(
+                            "will run: {}",
+                            dialog.effective_tool().unwrap_or_default()
+                        ));
+                    }
+                });
+                ui.separator();
+                ui.columns(2, |cols| {
+                    field(&mut cols[0], "Series", &mut dialog.fandom);
+                    field(&mut cols[1], "Artist", &mut dialog.artist);
+                });
+                field(ui, "Tags (comma separated)", &mut dialog.tags);
+                field(ui, "Note", &mut dialog.note);
+                ui.horizontal(|ui| {
+                    ui.label("Content rating");
+                    egui::ComboBox::from_id_salt("url_content_rating")
+                        .selected_text(dialog.content_rating.clone())
+                        .show_ui(ui, |ui| {
+                            for option in CONTENT_RATINGS {
+                                ui.selectable_value(
+                                    &mut dialog.content_rating,
+                                    option.to_string(),
+                                    option,
+                                );
+                            }
+                        });
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let can_run = !dialog.running
+                        && !dialog.url.trim().is_empty()
+                        && dialog.effective_tool().is_some();
+                    if ui
+                        .add_enabled(
+                            can_run,
+                            egui::Button::new(
+                                RichText::new("Download & import")
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(ACCENT),
+                        )
+                        .clicked()
+                    {
+                        download_clicked = true;
+                    }
+                    if dialog.running {
+                        ui.spinner();
+                        ui.label("Downloading…");
+                    }
+                    ui.weak("Downloads into data/downloads, imports, then removes the temp folder.");
+                });
+            });
+        if !open {
+            self.url_dialog = None;
+            return;
+        }
+        if !download_clicked {
+            return;
+        }
+        let Some(tool) = self
+            .url_dialog
+            .as_ref()
+            .and_then(UrlDialogState::effective_tool)
+        else {
+            return;
+        };
+        let url = self
+            .url_dialog
+            .as_ref()
+            .map(|dialog| dialog.url.trim().to_string())
+            .unwrap_or_default();
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            self.error = Some("Only http(s) links can be downloaded".to_string());
+            return;
+        }
+        let work_dir = paths::download_dir()
+            .join(format!("{}-{}", store::file_stamp(), std::process::id()));
+        if let Err(err) = std::fs::create_dir_all(&work_dir) {
+            self.error = Some(err.to_string());
+            return;
+        }
+        if let Some(dialog) = &mut self.url_dialog {
+            dialog.running = true;
+        }
+        let tx = self.jobs_tx.clone();
+        let egui_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let (code, tail) = run_downloader_blocking(&tool, &url, &work_dir);
+            let _ = tx.send(JobResult::UrlDownloaded {
+                work_dir,
+                code,
+                tail,
+            });
+            egui_ctx.request_repaint();
+        });
+    }
+
     fn windows(&mut self, ctx: &egui::Context) {
         self.settings_window(ctx);
         self.import_window(ctx);
         self.link_window(ctx);
+        self.url_window(ctx);
 
         if self.show_duplicates {
             let mut open = self.show_duplicates;
@@ -3687,6 +3924,53 @@ fn distinct_values(items: &[Item], field: impl Fn(&Item) -> &str) -> Vec<(String
         }
     }
     counts.into_iter().collect()
+}
+
+/// True when a downloader answers `--version` on PATH.
+fn downloader_available(tool: &str) -> bool {
+    std::process::Command::new(tool)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Run the downloader to completion and return (exit code, short log tail).
+/// Same arguments as the server's URL import.
+fn run_downloader_blocking(tool: &str, url: &str, cwd: &Path) -> (Option<i32>, String) {
+    let args: Vec<&str> = if tool == "yt-dlp" {
+        vec!["--write-info-json", "--no-playlist", url]
+    } else {
+        vec!["--write-metadata", url]
+    };
+    match std::process::Command::new(tool)
+        .args(&args)
+        .current_dir(cwd)
+        .output()
+    {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            (
+                output.status.code(),
+                log_tail(&format!("{stdout}\n{stderr}")),
+            )
+        }
+        Err(err) => (None, err.to_string()),
+    }
+}
+
+/// Last three non-empty log lines, joined and capped like the server's tail.
+fn log_tail(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(3);
+    truncate(&lines[start..].join(" | "), 400)
 }
 
 /// Keep long names/notes from stretching the sidebar.
