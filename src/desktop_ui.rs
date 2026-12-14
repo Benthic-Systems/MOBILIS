@@ -28,7 +28,7 @@ use crate::models::{Collection, Item, CONTENT_RATINGS};
 use crate::query::Query;
 use crate::search::{category_context, filter_items, tag_category};
 use crate::state::Db;
-use crate::{jsutil, paths, store, wiki_core};
+use crate::{jsutil, media, paths, store, wiki_core};
 
 /// Gap between rows of grid cards (the horizontal gap comes from item spacing).
 const CARD_GAP: f32 = 16.0;
@@ -582,6 +582,8 @@ struct DesktopApp {
     wiki_draft: Option<(String, crate::desktop_curation::WikiDraft)>,
     new_wiki_name: String,
     new_wiki_kind: String,
+    /// Target tag name for the wiki "merge into" action.
+    wiki_merge_target: String,
     /// Files window (reorganize / bulk rename).
     show_files: bool,
     reorganize_confirm: bool,
@@ -669,6 +671,7 @@ impl DesktopApp {
             wiki_draft: None,
             new_wiki_name: String::new(),
             new_wiki_kind: "general".to_string(),
+            wiki_merge_target: String::new(),
             show_files: false,
             reorganize_confirm: false,
             rename_template: String::new(),
@@ -1922,8 +1925,11 @@ impl DesktopApp {
             ));
         }
         ui.separator();
+        let source_name = entry.name.clone();
+        let mut merge_target = self.wiki_merge_target.clone();
         let mut save_entry = false;
         let mut delete_entry = false;
+        let mut merge_entry = false;
         if let Some((_, draft)) = self.wiki_draft.as_mut() {
             field(ui, "Name", &mut draft.name);
             ui.horizontal(|ui| {
@@ -1966,6 +1972,24 @@ impl DesktopApp {
                     delete_entry = true;
                 }
             });
+            ui.separator();
+            ui.label(RichText::new("MERGE INTO ANOTHER TAG").size(10.0).strong().color(MUTED));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut merge_target)
+                        .hint_text("canonical tag name")
+                        .desired_width(180.0),
+                );
+                if ui
+                    .add_enabled(!merge_target.trim().is_empty(), egui::Button::new("Merge"))
+                    .on_hover_text(
+                        "Rewrites every reference to this entry into the target tag and folds this entry's aliases into it.",
+                    )
+                    .clicked()
+                {
+                    merge_entry = true;
+                }
+            });
         }
         if save_entry {
             if let Some((_, draft)) = self.wiki_draft.clone() {
@@ -1993,6 +2017,29 @@ impl DesktopApp {
                     self.status = Some("Wiki entry deleted".to_string());
                 }
                 Err(err) => self.error = Some(err),
+            }
+        }
+        self.wiki_merge_target = merge_target;
+        if merge_entry {
+            let target = self.wiki_merge_target.trim().to_string();
+            if target.is_empty() || target == source_name {
+                self.error = Some("Enter a different tag name to merge into".to_string());
+            } else {
+                let summary = crate::wiki_core::merge_tag(&mut self.db, &source_name, &target);
+                match crate::desktop_import::save_archive(&self.db) {
+                    Ok(()) => {
+                        self.db_revision += 1;
+                        self.wiki_entry = None;
+                        self.related_ids = None;
+                        self.wiki_draft = None;
+                        self.wiki_merge_target.clear();
+                        self.status = Some(format!(
+                            "Merged {source_name} into {target} · {} items · {} aliases",
+                            summary.items_changed, summary.aliases_added
+                        ));
+                    }
+                    Err(err) => self.error = Some(err),
+                }
             }
         }
     }
@@ -2884,6 +2931,91 @@ impl DesktopApp {
                     if ui.button("Remove from collection").clicked() {
                         if let Some(id) = self.bulk_collection.clone() {
                             self.run_bulk(BulkAction::RemoveFromCollection(id));
+                        }
+                    }
+                    ui.separator();
+                    if ui
+                        .add_enabled(
+                            self.selected_ids.len() >= 2,
+                            egui::Button::new("Combine images"),
+                        )
+                        .on_hover_text(
+                            "Concatenate the selected images into one panorama (horizontal, in list order). Non-image files are skipped.",
+                        )
+                        .clicked()
+                    {
+                        let root = paths::resolve_archive_root(&self.db.config);
+                        let mut files: Vec<PathBuf> = Vec::new();
+                        for item in matches
+                            .iter()
+                            .filter(|item| self.selected_ids.contains(&item.id))
+                        {
+                            if let Ok(path) = paths::from_stored_path(&root, &item.path) {
+                                if path.is_file() {
+                                    files.push(path);
+                                }
+                            }
+                        }
+                        if files.len() < 2 {
+                            self.error = Some(
+                                "Select at least two existing image files to combine".to_string(),
+                            );
+                        } else {
+                            match media::combine_images(&files, false) {
+                                Ok(combined) => {
+                                    let mut png: Vec<u8> = Vec::new();
+                                    match combined.write_to(
+                                        &mut std::io::Cursor::new(&mut png),
+                                        image::ImageFormat::Png,
+                                    ) {
+                                        Ok(()) => {
+                                            let name = format!(
+                                                "panorama-{}.png",
+                                                chrono::Local::now().format("%Y%m%d-%H%M%S")
+                                            );
+                                            let meta = ImportMeta {
+                                                fandom: String::new(),
+                                                artist: String::new(),
+                                                tags: String::new(),
+                                                content_rating: String::new(),
+                                                note: String::new(),
+                                            };
+                                            let source = SourceInfo {
+                                                source_url: String::new(),
+                                                handle: String::new(),
+                                                author: String::new(),
+                                                text: String::new(),
+                                            };
+                                            match crate::desktop_import::import_buffer(
+                                                &mut self.db,
+                                                &name,
+                                                &png,
+                                                &meta,
+                                                &source,
+                                            ) {
+                                                Ok(_) => {
+                                                    match crate::desktop_import::save_archive(
+                                                        &self.db,
+                                                    ) {
+                                                        Ok(()) => {
+                                                            self.db_revision += 1;
+                                                            self.selected_ids.clear();
+                                                            self.status = Some(format!(
+                                                                "Combined {} images into {name}",
+                                                                files.len()
+                                                            ));
+                                                        }
+                                                        Err(err) => self.error = Some(err),
+                                                    }
+                                                }
+                                                Err(err) => self.error = Some(err),
+                                            }
+                                        }
+                                        Err(err) => self.error = Some(err.to_string()),
+                                    }
+                                }
+                                Err(err) => self.error = Some(err),
+                            }
                         }
                     }
                     ui.separator();
