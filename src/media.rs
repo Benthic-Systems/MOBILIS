@@ -29,6 +29,12 @@ const FFMPEG_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// CREATE_NO_WINDOW — mirrors Node's `windowsHide` on the probe child.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Largest allowed side of a combined panorama (both width and height).
+#[allow(dead_code)] // backend API; the desktop action is wired separately
+const COMBINE_MAX_DIMENSION: u32 = 16_384;
+/// Pixel budget for a combined panorama (100 MP = 400 MiB as RGBA8).
+#[allow(dead_code)] // backend API; the desktop action is wired separately
+const COMBINE_MAX_PIXELS: u64 = 100_000_000;
 
 /* ------------------------------------------------------------------ */
 /* ffmpeg detection                                                     */
@@ -135,6 +141,120 @@ pub(crate) fn write_image_thumb(src: &Path, dst: &Path) {
             image::codecs::jpeg::JpegEncoder::new_with_quality(file, THUMB_JPEG_QUALITY);
         let _ = encoder.write_image(rgb.as_raw(), tw, th, image::ExtendedColorType::Rgb8);
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Panorama tile combination                                           */
+/* ------------------------------------------------------------------ */
+
+/// Decode one panorama tile with the same hard limits the combiner enforces
+/// on its output, so a crafted input cannot bypass the guardrails. Decode
+/// failures carry the file name for the UI to show.
+#[allow(dead_code)] // backend API; the desktop action is wired separately
+fn load_combine_tile(path: &Path) -> Result<image::DynamicImage, String> {
+    let name = path.display();
+    let mut reader = image::ImageReader::open(path)
+        .map_err(|err| format!("{name}: {err}"))?
+        .with_guessed_format()
+        .map_err(|err| format!("{name}: {err}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(COMBINE_MAX_DIMENSION);
+    limits.max_image_height = Some(COMBINE_MAX_DIMENSION);
+    limits.max_alloc = Some(COMBINE_MAX_PIXELS * std::mem::size_of::<image::Rgba<u8>>() as u64);
+    reader.limits(limits);
+    reader.decode().map_err(|err| format!("{name}: {err}"))
+}
+
+/// Concatenate split-panorama tiles in the order given, scaling them to a
+/// common cross-section first: for a horizontal strip every tile gets the
+/// largest tile height, with its width scaled proportionally; for a vertical
+/// strip every tile gets the largest tile width, with its height scaled
+/// proportionally. Tiles already at the common size are copied unchanged.
+/// All tiles are normalized to RGBA8, so mixed formats work.
+///
+/// This is **honest concatenation, not seamless stitching**: split-panorama
+/// seams are copied verbatim and are never blended, aligned or feathered.
+///
+/// Returns the composed image rather than writing a file — that keeps the
+/// helper deterministic and side-effect free, so the UI can preview it and
+/// decide where/how to encode it (e.g. next to `paths[0]`). The caller owns
+/// saving. Empty input, over-large results and decode errors are reported as
+/// `Err` with the relevant limit or offending file name.
+#[allow(dead_code)] // backend API; the desktop action is wired separately
+pub fn combine_images(paths: &[PathBuf], vertical: bool) -> Result<image::DynamicImage, String> {
+    if paths.is_empty() {
+        return Err("No images to combine".to_string());
+    }
+
+    let mut tiles = Vec::with_capacity(paths.len());
+    for path in paths {
+        tiles.push(load_combine_tile(path)?.to_rgba8());
+    }
+
+    // The largest cross-section is the deterministic common size: it avoids
+    // downscaling the other tiles unnecessarily.
+    let common = if vertical {
+        tiles.iter().map(image::RgbaImage::width).max().unwrap().max(1)
+    } else {
+        tiles.iter().map(image::RgbaImage::height).max().unwrap().max(1)
+    };
+
+    let mut scaled = Vec::with_capacity(tiles.len());
+    let mut extent: u64 = 0; // total width (horizontal) or height (vertical)
+    let cross = common; // output height (horizontal) or width (vertical)
+    for tile in &tiles {
+        let (w, h) = (tile.width(), tile.height());
+        let target = if vertical {
+            let h = ((f64::from(h) * f64::from(common) / f64::from(w)).round_ties_even() as u32).max(1);
+            extent += u64::from(h);
+            (common, h)
+        } else {
+            let w = ((f64::from(w) * f64::from(common) / f64::from(h)).round_ties_even() as u32).max(1);
+            extent += u64::from(w);
+            (w, common)
+        };
+        let resized = if (tile.width(), tile.height()) == target {
+            tile.clone()
+        } else {
+            image::imageops::resize(
+                tile,
+                target.0,
+                target.1,
+                image::imageops::FilterType::CatmullRom,
+            )
+        };
+        scaled.push(resized);
+    }
+
+    let (width, height) = if vertical {
+        (u64::from(cross), extent)
+    } else {
+        (extent, u64::from(cross))
+    };
+    if width > u64::from(COMBINE_MAX_DIMENSION) || height > u64::from(COMBINE_MAX_DIMENSION) {
+        return Err(format!(
+            "Combined image {width}x{height} exceeds the {COMBINE_MAX_DIMENSION} px side limit"
+        ));
+    }
+    if width.saturating_mul(height) > COMBINE_MAX_PIXELS {
+        return Err(format!(
+            "Combined image {width}x{height} exceeds the {COMBINE_MAX_PIXELS} pixel budget"
+        ));
+    }
+
+    let (width, height) = (width as u32, height as u32);
+    let mut canvas = image::RgbaImage::new(width, height);
+    let mut offset = 0u32;
+    for tile in &scaled {
+        if vertical {
+            image::imageops::overlay(&mut canvas, tile, 0, i64::from(offset));
+            offset += tile.height();
+        } else {
+            image::imageops::overlay(&mut canvas, tile, i64::from(offset), 0);
+            offset += tile.width();
+        }
+    }
+    Ok(image::DynamicImage::ImageRgba8(canvas))
 }
 
 /* ------------------------------------------------------------------ */

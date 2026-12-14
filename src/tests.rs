@@ -3,7 +3,7 @@
 //! directory under `std::env::temp_dir()` as an absolute `archiveRoot`, so
 //! nothing resolves under (or writes to) the real app root.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::TimeZone;
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::desktop_files::{move_file, reorganize, rename_apply, rename_preview, RenameRow};
 use crate::media::{
-    find_duplicate_groups, phash_distance, phash_hex_valid, phash_value,
+    combine_images, find_duplicate_groups, phash_distance, phash_hex_valid, phash_value,
 };
 use crate::models::{Collection, Config, Item, WikiEntry};
 use crate::paths::{
@@ -23,7 +23,7 @@ use crate::remote::{fxtwitter_link_info, media_url_for, parse_tweet_url};
 use crate::search::{filter_items, normalize_search_date};
 use crate::state::Db;
 use crate::store::{backup_name_re, file_name_to_string, parse_backup_stamp_ms};
-use crate::wiki_core::{find_wiki, wiki_key, wiki_with_counts};
+use crate::wiki_core::{find_wiki, merge_tag, wiki_key, wiki_with_counts, MergeSummary};
 
 /* ------------------------------------------------------------------ */
 /* Fixtures                                                           */
@@ -508,6 +508,134 @@ fn wiki_with_counts_uses_name_and_aliases() {
     assert_eq!(counts[0]["total"], json!(1));
     assert_eq!(counts[1]["total"], json!(1));
     assert_eq!(counts[2]["total"], json!(1));
+}
+
+/// Small in-memory Db used by the merge tests: an "Old Tag" page with an
+/// alias, a "New Tag" target page, and a third page implicated by the source.
+fn merge_fixture_db() -> Db {
+    make_db_with(
+        vec![
+            item_json("m1", json!({
+                "artist": "Old Tag",
+                "fandom": "Keep",
+                "tags": ["Old Tag", "keep", "@old_handle"],
+            })),
+            item_json("m2", json!({
+                "fandom": "Old Tag",
+                "artist": "Other",
+                "tags": ["other"],
+            })),
+            item_json("m3", json!({"artist": "Other", "tags": ["keep"]})),
+        ],
+        vec![
+            json!({"id": "tgt", "name": "New Tag", "type": "general",
+                   "aliases": ["new_alias"], "implications": ["x"]}),
+            json!({"id": "src", "name": "Old Tag", "type": "general",
+                   "aliases": ["@old_handle"], "implications": ["New Tag", "y"]}),
+            json!({"id": "third", "name": "Third", "aliases": [],
+                   "implications": ["Old Tag"]}),
+        ],
+        vec![],
+        json!({"Old Tag": "character", "keep": "general"}),
+    )
+}
+
+/// Everything a merge can change, as a comparable snapshot (Db is not Clone).
+fn merge_snapshot(db: &Db) -> Value {
+    json!({
+        "items": db.items.iter().map(|i| json!([i.artist, i.fandom, i.tags])).collect::<Vec<_>>(),
+        "wiki": db.wiki.iter().map(|e| json!([e.name, e.aliases, e.implications])).collect::<Vec<_>>(),
+        "cats": db.config.tagCategories,
+    })
+}
+
+#[test]
+fn merge_tag_rewrites_references_and_folds_source_aliases_into_target() {
+    let mut db = merge_fixture_db();
+
+    let summary = merge_tag(&mut db, "Old Tag", "New Tag");
+    assert_eq!(
+        summary,
+        MergeSummary {
+            items_changed: 2,
+            aliases_added: 2,
+            entries_touched: 2,
+            tag_categories_changed: true,
+        }
+    );
+
+    // Item artists/fandoms/tags and the category key follow the target.
+    assert_eq!(db.items[0].artist, "New Tag");
+    assert_eq!(db.items[0].tags, sv(&["New Tag", "keep", "@old_handle"]));
+    assert_eq!(db.items[1].fandom, "New Tag");
+    assert_eq!(db.items[2].artist, "Other", "unrelated items are untouched");
+    assert_eq!(db.items[2].tags, sv(&["keep"]));
+    assert_eq!(
+        db.config.tagCategories.get("New Tag"),
+        Some(&json!("character"))
+    );
+    assert!(db.config.tagCategories.get("Old Tag").is_none());
+
+    // The source identity becomes aliases of the target page; old lookups
+    // resolve to it. The source page is kept, not deleted.
+    assert_eq!(
+        db.wiki[0].aliases,
+        sv(&["new_alias", "Old Tag", "@old_handle"])
+    );
+    assert_eq!(db.wiki.len(), 3, "merge never deletes wiki entries");
+    assert_eq!(find_wiki(&db.wiki, "Old Tag"), Some(0));
+    assert_eq!(find_wiki(&db.wiki, "@old_handle"), Some(0));
+    assert_eq!(db.wiki[1].implications, sv(&["New Tag", "y"]));
+    assert_eq!(db.wiki[2].implications, sv(&["New Tag"]), "third page implication follows");
+    assert_eq!(db.wiki[0].implications, sv(&["x"]), "unrelated implications are untouched");
+}
+
+#[test]
+fn merge_tag_is_idempotent() {
+    let mut db = merge_fixture_db();
+    let first = merge_tag(&mut db, "Old Tag", "New Tag");
+    assert!(first.items_changed > 0 && first.aliases_added > 0);
+    let before = merge_snapshot(&db);
+
+    let second = merge_tag(&mut db, "Old Tag", "New Tag");
+    assert_eq!(second, MergeSummary::default(), "repeating the merge is a no-op");
+    assert_eq!(merge_snapshot(&db), before, "final state does not change");
+}
+
+#[test]
+fn merge_tag_no_ops_for_empty_or_equivalent_names() {
+    let mut db = merge_fixture_db();
+    let before = merge_snapshot(&db);
+    assert_eq!(merge_tag(&mut db, "", "New Tag"), MergeSummary::default());
+    assert_eq!(merge_tag(&mut db, "Old Tag", ""), MergeSummary::default());
+    assert_eq!(
+        merge_tag(&mut db, "Old Tag", "  old   TAG "),
+        MergeSummary::default(),
+        "names equal by wiki_key are the same name"
+    );
+    assert_eq!(merge_snapshot(&db), before);
+}
+
+#[test]
+fn merge_tag_without_target_page_renames_references_but_adds_no_aliases() {
+    let mut db = make_db_with(
+        vec![item_json("x1", json!({"tags": ["Old Tag", "keep"]}))],
+        vec![json!({"id": "src", "name": "Old Tag", "aliases": ["alias"]})],
+        vec![],
+        json!({}),
+    );
+    let summary = merge_tag(&mut db, "Old Tag", "New Tag");
+    assert_eq!(
+        summary,
+        MergeSummary {
+            items_changed: 1,
+            aliases_added: 0,
+            entries_touched: 0,
+            tag_categories_changed: false,
+        }
+    );
+    assert_eq!(db.items[0].tags, sv(&["New Tag", "keep"]));
+    assert_eq!(db.wiki.len(), 1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1004,6 +1132,73 @@ fn find_duplicate_groups_near_phashes_and_missing_count() {
     assert_eq!(members(&near[1]), vec!["n3", "n4"]);
     assert_eq!(near[1]["keepId"], json!("n4"));
     assert_eq!(report["missing"], json!(1), "only n6 still needs a fingerprint");
+}
+
+/* ------------------------------------------------------------------ */
+/* media: panorama tile combination                                   */
+/* ------------------------------------------------------------------ */
+
+/// Generate a tiny solid-color PNG with the `image` crate for combine tests.
+fn test_png(dir: &Path, name: &str, width: u32, height: u32, color: image::Rgba<u8>) -> PathBuf {
+    let path = dir.join(name);
+    image::RgbaImage::from_pixel(width, height, color)
+        .save(&path)
+        .expect("write generated test PNG");
+    path
+}
+
+#[test]
+fn combine_images_concatenates_horizontally_and_normalizes_sizes() {
+    let tmp = TempArchive::new("combine-horizontal");
+    let red = test_png(tmp.root(), "red.png", 4, 2, image::Rgba([255, 0, 0, 255]));
+    let blue = test_png(tmp.root(), "blue.png", 2, 1, image::Rgba([0, 0, 255, 255]));
+
+    // Common height is the largest one (2); the 2x1 tile scales up to 4x2.
+    let combined = combine_images(&[red, blue], false).expect("horizontal combine");
+    assert_eq!((combined.width(), combined.height()), (8, 2));
+    let rgba = combined.to_rgba8();
+    assert_eq!(*rgba.get_pixel(1, 1), image::Rgba([255, 0, 0, 255]), "first tile stays first");
+    assert_eq!(*rgba.get_pixel(6, 1), image::Rgba([0, 0, 255, 255]), "second tile follows");
+}
+
+#[test]
+fn combine_images_concatenates_vertically_and_normalizes_sizes() {
+    let tmp = TempArchive::new("combine-vertical");
+    let red = test_png(tmp.root(), "red.png", 2, 4, image::Rgba([255, 0, 0, 255]));
+    let blue = test_png(tmp.root(), "blue.png", 1, 2, image::Rgba([0, 0, 255, 255]));
+
+    // Common width is the largest one (2); the 1x2 tile scales up to 2x4.
+    let combined = combine_images(&[red, blue], true).expect("vertical combine");
+    assert_eq!((combined.width(), combined.height()), (2, 8));
+    let rgba = combined.to_rgba8();
+    assert_eq!(*rgba.get_pixel(1, 1), image::Rgba([255, 0, 0, 255]));
+    assert_eq!(*rgba.get_pixel(1, 6), image::Rgba([0, 0, 255, 255]));
+}
+
+#[test]
+fn combine_images_rejects_empty_input() {
+    let err = combine_images(&[], false).expect_err("empty input fails");
+    assert!(err.contains("No images"), "{err}");
+}
+
+#[test]
+fn combine_images_rejects_output_over_the_dimension_cap() {
+    let tmp = TempArchive::new("combine-cap");
+    let a = test_png(tmp.root(), "a.png", 9_000, 1, image::Rgba([1, 2, 3, 255]));
+    let b = test_png(tmp.root(), "b.png", 9_000, 1, image::Rgba([4, 5, 6, 255]));
+
+    // 18000 > 16384: the cap is reported instead of allocating a huge canvas.
+    let err = combine_images(&[a, b], false).expect_err("over-cap combine fails");
+    assert!(err.contains("16384"), "{err}");
+}
+
+#[test]
+fn combine_images_reports_decode_errors_with_the_file_name() {
+    let tmp = TempArchive::new("combine-broken");
+    let broken = tmp.write("broken.png", b"not a real png");
+
+    let err = combine_images(&[broken], false).expect_err("broken image fails");
+    assert!(err.contains("broken.png"), "{err}");
 }
 
 /* ------------------------------------------------------------------ */

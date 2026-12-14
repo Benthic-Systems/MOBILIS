@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::jsutil::{js_bool, js_slice, js_to_string};
@@ -338,6 +339,106 @@ pub fn rename_wiki_references(db: &mut Db, old_name: &str, new_name: &str) -> bo
         }
     }
     dirty
+}
+
+/// What `merge_tag` actually changed, so the caller can report it and decide
+/// which files to save. `tag_categories_changed` mirrors the bool returned by
+/// `rename_wiki_references` (config lives outside `items`/`wiki`).
+#[allow(dead_code)] // backend API; the desktop action is wired separately
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct MergeSummary {
+    /// Items whose artist/fandom/tags were rewritten to the target name.
+    pub items_changed: usize,
+    /// New aliases folded into the target wiki page (the source name and the
+    /// source page's own aliases, deduplicated by wiki key).
+    pub aliases_added: usize,
+    /// Distinct wiki entries whose implications or aliases were touched.
+    pub entries_touched: usize,
+    /// Whether `config.tagCategories` needs persisting.
+    pub tag_categories_changed: bool,
+}
+
+/// Merge a source tag/name into a target canonical name, entirely in memory.
+///
+/// The rewrite itself goes through [`rename_wiki_references`] (no duplicated
+/// traversal): item artists/fandoms/tags, `config.tagCategories` keys and wiki
+/// implications all follow the target. In addition, if a wiki page already
+/// exists for the target, the source name and any aliases from a source wiki
+/// page are folded into that page's aliases so old lookups still resolve.
+///
+/// The source wiki page is **kept** — there is no existing merge/delete
+/// semantics to inherit here, and this helper never deletes entries; callers
+/// that want a redirect-only page can clear it themselves. Collections key
+/// their memberships by opaque item id, so there is no collection name to
+/// rewrite. No files are written; the caller saves whatever it decides to
+/// persist (use `tag_categories_changed` for the config file).
+///
+/// Idempotent: names already equal by [`wiki_key`] are a no-op, and repeating
+/// the same merge returns an all-zero summary and leaves the Db unchanged.
+#[allow(dead_code)] // backend API; the desktop action is wired separately
+pub fn merge_tag(db: &mut Db, source: &str, target: &str) -> MergeSummary {
+    let mut summary = MergeSummary::default();
+    let source_key = wiki_key(source);
+    let target_key = wiki_key(target);
+    if source_key.is_empty() || target_key.is_empty() || source_key == target_key {
+        return summary;
+    }
+
+    // Read-only pre-pass to count what the shared rename traversal will touch.
+    let mut touched: HashSet<usize> = HashSet::new();
+    for item in &db.items {
+        if wiki_key(&item.artist) == source_key
+            || wiki_key(&item.fandom) == source_key
+            || item.tags.iter().any(|tag| wiki_key(tag) == source_key)
+        {
+            summary.items_changed += 1;
+        }
+    }
+    for (idx, entry) in db.wiki.iter().enumerate() {
+        if entry
+            .implications
+            .iter()
+            .any(|imp| wiki_key(imp) == source_key)
+        {
+            touched.insert(idx);
+        }
+    }
+    let target_page = find_wiki(&db.wiki, target);
+    let source_page = find_wiki(&db.wiki, source)
+        .filter(|&idx| Some(idx) != target_page)
+        .map(|idx| {
+            (
+                db.wiki[idx].name.clone(),
+                db.wiki[idx].aliases.clone(),
+            )
+        });
+
+    summary.tag_categories_changed = rename_wiki_references(db, source, target);
+
+    if let Some(idx) = target_page {
+        let mut candidates = vec![source.to_string()];
+        if let Some((name, aliases)) = source_page {
+            candidates.push(name);
+            candidates.extend(aliases);
+        }
+        let entry = &mut db.wiki[idx];
+        let target_name_key = wiki_key(&entry.name);
+        for candidate in candidates {
+            let key = wiki_key(&candidate);
+            if key.is_empty() || key == target_name_key {
+                continue;
+            }
+            if entry.aliases.iter().any(|alias| wiki_key(alias) == key) {
+                continue;
+            }
+            entry.aliases.push(candidate);
+            summary.aliases_added += 1;
+            touched.insert(idx);
+        }
+    }
+
+    summary.entries_touched = touched.len();
+    summary
 }
 
 pub(crate) fn basename(path: &str) -> &str {
