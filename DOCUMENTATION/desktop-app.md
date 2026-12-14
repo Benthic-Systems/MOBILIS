@@ -27,6 +27,16 @@ if no ancestor matches, the executable's own folder is used. A freshly built
 binary in `target\release\` therefore still resolves to the project root rather
 than an empty archive.
 
+## Look and feel
+
+The window uses the dark abyss palette with a teal accent; those values are set
+in `src/desktop_ui.rs`. Inter is the UI face and Fraunces the display face for
+headings; both are embedded in the binary, and the app icon from
+`assets/branding/icon/` is embedded in the exe. How they render in the running
+window is still Unverified (the window has not been visually checked since the
+theme pass). The identity itself is documented in
+[BRAND.md](../assets/branding/BRAND.md).
+
 ## The window
 
 | Region | Contents |

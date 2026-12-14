@@ -1,11 +1,12 @@
 # MOBILIS — brand identity proposal
 
-> **Status:** asset and documentation only. Created 2026-12-14 and revised the
-> same day to **brand revision 2.0** after review: the palette is now
-> **Abyss & Bioluminescence**, and the violet from the first dashboard pass is
-> retired as brand identity. `palette.json` and the three SVGs were updated by
-> the parent and are not edited in this pass. No source, README, config or data
-> file was touched.
+> **Status:** brand revision 2.0, **Abyss & Bioluminescence**. Created
+> 2026-12-14 and revised the same day after review: the palette was rebuilt
+> around `#071016` and `#35d0c0`, and the violet from the first dashboard pass
+> was retired as brand identity. `palette.json` and the three SVGs were updated
+> by the parent during the proposal pass. Integration is tracked in §§9–10:
+> the theme and microcopy are applied in `src/`, fonts and the icon are embedded
+> in the binary, and the README header is live.
 >
 > **Working premise:** MOBILIS is a single self-contained native egui binary on
 > Windows. The browser dashboard and HTTP server are gone. Brand assets must not
@@ -579,40 +580,43 @@ adopt the 2–3 sentence version in §1.
 
 | File | Purpose | Status |
 |---|---|---|
-| [BRAND.md](BRAND.md) | This document — all eight deliverables | Updated to revision 2.0 in this pass |
-| [logo.svg](logo.svg) | 32×32 symbol (spiral + porthole + gold point) | Updated to revision 2.0 by the parent; `.ico` export is follow-up |
-| [wordmark.svg](wordmark.svg) | Canonical monoline lockup with subtitle | Updated to revision 2.0 by the parent |
-| [banner.svg](banner.svg) | README header banner | Updated to revision 2.0 by the parent; outline Fraunces in a later pass |
-| [palette.json](palette.json) | Machine-readable tokens, contrast checks, semantic lock | Updated to revision 2.0 by the parent |
+| [BRAND.md](BRAND.md) | This document — the identity guide | Revision 2.0; §§9–10 refreshed for the integration pass |
+| [logo.svg](logo.svg) | 32×32 symbol (spiral + porthole + gold point) | Revision 2.0; rasterized PNGs and `mobilis.ico` now exist under `icon/` |
+| [wordmark.svg](wordmark.svg) | Canonical monoline lockup with subtitle | Revision 2.0 |
+| [banner.svg](banner.svg) | README header banner | Revision 2.0; used live in the README header. Outlining Fraunces is still a later pass |
+| [palette.json](palette.json) | Machine-readable tokens, contrast checks, semantic lock | Revision 2.0; the dark values are applied in `src/desktop_ui.rs` |
+| [MICROCOPY.md](MICROCOPY.md) | Proposed UI strings behind §7 | Merged with the asset pack; applied by the code pass in `src/` |
+| [fonts/](fonts/) | Inter (UI) and Fraunces (display) TTFs with OFL licenses | Embedded with `include_bytes!` in `src/desktop_ui.rs` |
+| [icon/](icon/) | Rasterized PNGs and `mobilis.ico` | Embedded in the exe via `build.rs` / `winres` |
 
-This pass edited **only** `BRAND.md`. The palette and SVGs were already updated
-by the parent; no other file was touched. No git commands, build commands or code
-edits were run.
+The brand proposal pass touched only `assets/branding/`. Since the identity was
+merged, a separate code pass has applied the theme values in `src/desktop_ui.rs`,
+is embedding the fonts and icon, and has applied the §7 microcopy proposal; the
+README header is live. No git commands or builds were run for this update.
 
 ## 10. Readiness summary
 
-**Ready now:** brand narrative and taglines; name story; voice/tone guide; logo
-concept and SVGs; the abyss-dark color system with measured contrast; a proposed
-pearl-light theme (**not contrast-checked yet**); typography recommendation; egui
-theme proposal table and Rust snippet for revision 2.0; microcopy table; README
-header snippet.
+**Ready now:** brand narrative and taglines; name story; voice/tone guide; logo,
+wordmark and banner SVGs; the abyss-dark color system with measured contrast;
+typography recommendation; the microcopy table in §7; and the README header,
+which is live with the banner and tagline. The theme values in §6 are applied in
+`src/desktop_ui.rs` (hull `#071016`, teal accent `#35d0c0`), retiring violet from
+the UI without data-format changes. The §7 microcopy was a proposal; the code
+pass applied it, including the plural and empty-state strings where noted.
 
-**Needs a follow-up code pass by the parent (not done here):**
+**In progress in the code pass:** embedding the Inter and Fraunces TTFs in egui
+via `include_bytes!` and setting the Windows executable icon from
+`assets/branding/icon/` (`mobilis.ico`), so the binary stays self-contained.
 
-1. Apply the theme values in §6 to `src/desktop_ui.rs` — this retires the violet
-   accent from the UI (no data-format changes).
-2. Replace the microcopy strings in §7; add the distinct empty-archive state and
-   plural handling where noted.
-3. Add the font binaries + OFL licenses under `assets/fonts/` and switch egui to
-   `include_bytes!` loading.
-4. Rasterize `logo.svg` to 16/24/32/48 px and pack `mobilis.ico`; set it as the
-   Windows executable icon.
-5. Verify the uncertain items: Windows taskbar title truncation, `restore_backup`
-   semantics, `visuals.widgets.open` on the pinned egui version, link-button
-   behavior, pearl-light contrast, and light-theme tag contrast on real chips.
-6. Decide whether to retire `ACCENT_2` pink from new UI so pink stays reserved
-   for artist tags.
+**Still open:**
 
-**Known limitation:** this document proposes an identity; it does not claim the
-final visual result has been screenshot-verified in the running app. That check
-is item 5 above.
+1. Confirm the embedded fonts and icon render in a screenshot of the running
+   window; this document does not claim the final visual result is verified.
+2. Check the pearl-light theme in §4. It is still **not contrast-checked** and
+   is not shipped; check light-theme tag contrast on real chips too.
+3. Resolve the smaller uncertainties: Windows taskbar title truncation,
+   `restore_backup` semantics, `visuals.widgets.open` on the pinned egui version,
+   and link-button behavior.
+4. Decide whether to retire the legacy `ACCENT_2` token from new UI so accents
+   stay clear of the four locked tag hues (Unverified: its current value in
+   `src/desktop_ui.rs` is a light teal, not the old pink).

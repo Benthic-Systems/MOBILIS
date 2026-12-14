@@ -32,6 +32,10 @@ double-click that:
 copy target\release\mobilis.exe .
 ```
 
+If you would rather not build, prebuilt release artifacts (a per-user installer
+and a portable ZIP) are published on GitHub Releases. The installer guide is in
+[DOCUMENTATION/installer.md](DOCUMENTATION/installer.md).
+
 The app finds `config.json`, `data/` and the default `archive/` root from the
 executable's location (or the nearest parent folder containing `config.json`).
 See [DOCUMENTATION/desktop-app.md](DOCUMENTATION/desktop-app.md) for what the
@@ -243,6 +247,15 @@ In **Settings** you can change:
   Automatic rolling backups in `data/backups` protect it, and you can download a backup
   or export JSON/CSV manually from Settings.
 - Changing the folder template does not move existing files until you click *Reorganize*.
+
+## Design
+
+The visual identity lives in `assets/branding/`;
+[BRAND.md](assets/branding/BRAND.md) is the guide. The UI font is **Inter** and
+the display font is **Fraunces**; both are under the SIL Open Font License, with
+license text in [Inter-OFL.txt](assets/branding/fonts/Inter-OFL.txt) and
+[Fraunces-OFL.txt](assets/branding/fonts/Fraunces-OFL.txt). The app icon is in
+`assets/branding/icon/`.
 
 ## License
 

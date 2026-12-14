@@ -43,6 +43,8 @@ by role rather than by mode:
 | Persistence & paths | Archive load/save for JSON and SQLite, backup rotation, app-root/path rules, schema/models and metadata normalization |
 | Search & derived data | Query parsing and filtering, facets/stats, wiki logic and metadata helpers |
 | Media & imports | Thumbnails, duplicate fingerprints, Link/URL imports and file operations |
+| `build.rs` | Build-time script: embeds the Windows executable icon from `assets/branding/icon/` |
+| `assets/branding/` | Design assets (guide, palette, logo, fonts, icon). Source assets compiled into the binary, not data files read or downloaded at runtime |
 | `DOCUMENTATION/` | Design notes and companions to the audit reports |
 
 ## Conventions
@@ -54,6 +56,10 @@ by role rather than by mode:
 - Rotate backups, then persist; never delete media before the metadata write
   is durable.
 - Add a unit test for search/parse/normalization changes.
+- Brand assets are embedded at build time: fonts via `include_bytes!` in the UI
+  code, the icon via `build.rs`. The binary does not download or read brand
+  assets at runtime, so new assets belong under `assets/branding/` and must be
+  embedded the same way.
 - When a feature ships, update `README.md` and `CHANGELOG.md`.
 
 ## Dependency updates
