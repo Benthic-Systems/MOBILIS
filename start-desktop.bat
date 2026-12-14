@@ -8,6 +8,5 @@ if not exist "%EXE%" (
   pause
   exit /b 1
 )
-start "MOBILIS" "%EXE%" --desktop
-echo MOBILIS desktop window launched: "%EXE%" --desktop
-timeout /t 3 /nobreak >nul
+start "" "%EXE%"
+exit /b

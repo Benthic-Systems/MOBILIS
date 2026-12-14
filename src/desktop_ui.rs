@@ -78,7 +78,23 @@ fn install_theme(ctx: &egui::Context) {
     #[cfg(target_os = "windows")]
     {
         // The browser uses the system UI font; use the same one when present.
-        for (name, file) in [("segoe", r"C:\Windows\Fonts\segoeui.ttf")] {
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+            fonts
+                .font_data
+                .insert("segoe".to_owned(), egui::FontData::from_owned(bytes));
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .insert(0, "segoe".to_owned());
+        }
+        // CJK fallbacks: fan-art titles are often Japanese or Chinese and the
+        // browser silently borrows the system fonts for them. Yu Gothic covers
+        // Japanese, Microsoft YaHei covers simplified Chinese.
+        for (name, file) in [
+            ("cjk-yu-gothic", r"C:\Windows\Fonts\YuGothR.ttc"),
+            ("cjk-yahei", r"C:\Windows\Fonts\msyh.ttc"),
+        ] {
             if let Ok(bytes) = std::fs::read(file) {
                 fonts
                     .font_data
@@ -87,7 +103,7 @@ fn install_theme(ctx: &egui::Context) {
                     .families
                     .entry(egui::FontFamily::Proportional)
                     .or_default()
-                    .insert(0, name.to_owned());
+                    .push(name.to_owned());
             }
         }
     }
@@ -829,7 +845,6 @@ impl DesktopApp {
             .show(ctx, |ui| {
                 // Search row.
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("⌕").size(20.0).color(MUTED_2));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.query)
                             .id(egui::Id::new(SEARCH_FIELD))
@@ -842,7 +857,7 @@ impl DesktopApp {
                         self.query.clear();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("⟳ Rescan").clicked() {
+                        if ui.button("Rescan").clicked() {
                             self.rescan();
                         }
                         ui.weak("Keys: / or Ctrl+F, Esc, arrows / J K");
@@ -862,10 +877,10 @@ impl DesktopApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Right-to-left: view toggle first (rightmost).
                         let grid = self.layout == LayoutMode::Grid;
-                        if ui.selectable_label(grid, "▦").clicked() {
+                        if ui.selectable_label(grid, "Grid").clicked() {
                             self.layout = LayoutMode::Grid;
                         }
-                        if ui.selectable_label(!grid, "☰").clicked() {
+                        if ui.selectable_label(!grid, "List").clicked() {
                             self.layout = LayoutMode::List;
                         }
                         egui::ComboBox::from_id_salt("sort_combo")
@@ -1023,19 +1038,19 @@ impl DesktopApp {
                         self.brand(ui);
                         ui.add_space(12.0);
 
-                        if nav_row(ui, nav == Nav::All, "▦", "All media", Some(counts.total)) {
+                        if nav_row(ui, nav == Nav::All, "All media", Some(counts.total)) {
                             self.set_nav(Nav::All);
                         }
-                        if nav_row(ui, nav == Nav::Favorites, "♥", "Favorites", Some(counts.favorites)) {
+                        if nav_row(ui, nav == Nav::Favorites, "Favorites", Some(counts.favorites)) {
                             self.set_nav(Nav::Favorites);
                         }
-                        if nav_row(ui, nav == Nav::Images, "▧", "Images", Some(counts.images)) {
+                        if nav_row(ui, nav == Nav::Images, "Images", Some(counts.images)) {
                             self.set_nav(Nav::Images);
                         }
-                        if nav_row(ui, nav == Nav::Videos, "▶", "Videos", Some(counts.videos)) {
+                        if nav_row(ui, nav == Nav::Videos, "Videos", Some(counts.videos)) {
                             self.set_nav(Nav::Videos);
                         }
-                        if nav_row(ui, nav == Nav::Wiki, "📖", "Wiki", Some(counts.wiki)) {
+                        if nav_row(ui, nav == Nav::Wiki, "Wiki", Some(counts.wiki)) {
                             self.set_nav(Nav::Wiki);
                         }
 
@@ -1110,11 +1125,11 @@ impl DesktopApp {
 
                         ui.add_space(22.0);
                         ui.separator();
-                        if footer_link(ui, "⧉", "Duplicates") {
+                        if footer_link(ui, "Duplicates") {
                             self.duplicate_groups = duplicate_groups(&self.db);
                             self.show_duplicates = true;
                         }
-                        if footer_link(ui, "⚙", "Settings") {
+                        if footer_link(ui, "Settings") {
                             self.show_settings = true;
                         }
                         ui.add_space(4.0);
@@ -1291,18 +1306,23 @@ impl DesktopApp {
         if matches.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("▦").size(44.0).color(MUTED_2));
                 ui.heading("No matching items");
                 ui.weak("Try a different search or clear the filters.");
             });
             return;
         }
         let available = ui.available_width();
-        let columns = (((available + CARD_GAP) / (THUMB_SIZE + CARD_GAP)).floor() as usize).max(1);
+        let spacing = ui.spacing().item_spacing.x;
+        let columns =
+            (((available + spacing) / (THUMB_SIZE + spacing)).floor() as usize).max(1);
+        // Stretch the cards to fill the row like the browser's
+        // `repeat(auto-fill, minmax(190px, 1fr))`.
+        let card_width =
+            ((available - spacing * (columns.saturating_sub(1)) as f32) / columns as f32).floor();
         for chunk in matches.chunks(columns) {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                 for item in chunk {
-                    self.card(ui, item);
+                    self.card(ui, item, card_width);
                 }
             });
             ui.add_space(CARD_GAP);
@@ -1313,7 +1333,6 @@ impl DesktopApp {
         if matches.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("☰").size(44.0).color(MUTED_2));
                 ui.heading("No matching items");
             });
             return;
@@ -1347,8 +1366,8 @@ impl DesktopApp {
                                 ui.painter().text(
                                     rect.center(),
                                     egui::Align2::CENTER_CENTER,
-                                    "▧",
-                                    egui::FontId::proportional(16.0),
+                                    "no preview",
+                                    egui::FontId::proportional(10.0),
                                     MUTED_2,
                                 );
                             }
@@ -1387,7 +1406,7 @@ impl DesktopApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(if item.favorite { "♥" } else { "♡" })
+                                    RichText::new("♥")
                                         .color(if item.favorite { ACCENT_2 } else { MUTED_2 }),
                                 )
                                 .frame(false),
@@ -1407,7 +1426,7 @@ impl DesktopApp {
         }
     }
 
-    fn card(&mut self, ui: &mut egui::Ui, item: &Item) {
+    fn card(&mut self, ui: &mut egui::Ui, item: &Item, width: f32) {
         let selected = self.selected_id.as_deref() == Some(item.id.as_str());
         let texture = self.thumbnail(ui.ctx(), &item.id);
         let mut open = false;
@@ -1418,9 +1437,13 @@ impl DesktopApp {
             .stroke(egui::Stroke::new(1.0_f32, if selected { ACCENT } else { BORDER }))
             .rounding(14.0)
             .show(ui, |ui| {
-                ui.set_width(THUMB_SIZE);
+                ui.set_width(width);
+                // The parent row is a horizontal layout, so force the card's
+                // own contents into a column: thumbnail on top, body below.
+                ui.vertical(|ui| {
+                    ui.set_width(width);
                 let (rect, image_response) =
-                    ui.allocate_exact_size(Vec2::splat(THUMB_SIZE), egui::Sense::click());
+                    ui.allocate_exact_size(Vec2::splat(width), egui::Sense::click());
                 ui.painter().rect_filled(rect, 0.0, PANEL_2);
 
                 {
@@ -1435,12 +1458,16 @@ impl DesktopApp {
                             );
                         }
                         None => {
-                            let placeholder = if is_video(item) { "▶" } else { "▧" };
+                            let (placeholder, font_size) = if is_video(item) {
+                                ("▶", 34.0)
+                            } else {
+                                ("no preview", 11.0)
+                            };
                             painter.text(
                                 rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 placeholder,
-                                egui::FontId::proportional(34.0),
+                                egui::FontId::proportional(font_size),
                                 MUTED_2,
                             );
                         }
@@ -1494,7 +1521,7 @@ impl DesktopApp {
                 egui::Frame::none()
                     .inner_margin(vec2(11.0, 9.0))
                     .show(ui, |ui| {
-                        ui.set_width(THUMB_SIZE - 22.0);
+                        ui.set_width(width - 22.0);
                         let title = display_title(item);
                         if ui
                             .add(
@@ -1532,7 +1559,7 @@ impl DesktopApp {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new(if item.favorite { "♥" } else { "♡" })
+                                                RichText::new("♥")
                                                     .size(15.0)
                                                     .color(if item.favorite {
                                                         ACCENT_2
@@ -1550,6 +1577,7 @@ impl DesktopApp {
                             );
                         });
                     });
+            });
             });
 
         if open {
@@ -1648,7 +1676,7 @@ impl DesktopApp {
                             );
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                if ui.button("📂 Show in folder").clicked() {
+                                if ui.button("Show in folder").clicked() {
                                     reveal_path = Some(item.path.clone());
                                 }
                                 if ui
@@ -1950,7 +1978,6 @@ fn duplicate_groups(db: &Db) -> Vec<DupGroup> {
 fn nav_row(
     ui: &mut egui::Ui,
     active: bool,
-    icon: &str,
     label: &str,
     count: Option<usize>,
 ) -> bool {
@@ -1962,7 +1989,6 @@ fn nav_row(
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 let color = if active { ACCENT_TEXT } else { MUTED };
-                ui.label(RichText::new(icon).size(14.0).color(color));
                 ui.label(RichText::new(label).size(13.5).color(color));
                 if let Some(count) = count {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2026,15 +2052,11 @@ fn filter_row(
     response.interact(egui::Sense::click()).clicked()
 }
 
-fn footer_link(ui: &mut egui::Ui, icon: &str, label: &str) -> bool {
+fn footer_link(ui: &mut egui::Ui, label: &str) -> bool {
     ui.add(
-        egui::Button::new(
-            RichText::new(format!("{icon}  {label}"))
-                .size(13.0)
-                .color(MUTED),
-        )
-        .frame(false)
-        .min_size(vec2(ui.available_width(), 26.0)),
+        egui::Button::new(RichText::new(label).size(13.0).color(MUTED))
+            .frame(false)
+            .min_size(vec2(ui.available_width(), 26.0)),
     )
     .clicked()
 }

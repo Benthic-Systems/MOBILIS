@@ -5,6 +5,11 @@
 //! (default 8787). Any startup failure prints `Failed to start: <err>` and
 //! exits with code 1, matching the Node `.catch(...)`.
 
+// A release build is a windowed app: double-clicking the exe never opens a
+// console. Server mode re-attaches to the console of the cmd window that
+// start.bat creates (see `ensure_server_console`).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod danbooru;
 mod desktop_ui;
 mod http;
@@ -37,8 +42,8 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let server = args.iter().any(|arg| arg == "--server");
     if !server {
-        // A double-click opens a console alongside the window; hide it. An
-        // explicit flag means the user launched from a terminal, so keep it.
+        // Debug builds keep the console subsystem, so a double-click can still
+        // flash a console; hide it (release builds have no console at all).
         if args.is_empty() {
             hide_console();
         }
@@ -49,33 +54,64 @@ async fn main() {
         return;
     }
 
+    ensure_server_console();
     if let Err(e) = run().await {
         eprintln!("Failed to start: {}", e);
         std::process::exit(1);
     }
 }
 
-/// Hide the console window that Windows creates for a double-clicked exe.
-/// Plain FFI to user32/kernel32, so no extra crate is needed.
+/// Hide the console window only when this process owns it (a double-click).
+/// When launched from an existing terminal the console has other processes
+/// attached and is left alone.
 #[cfg(target_os = "windows")]
 fn hide_console() {
     extern "system" {
         fn GetConsoleWindow() -> isize;
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
         fn ShowWindow(hwnd: isize, command: i32) -> i32;
     }
     const SW_HIDE: i32 = 0;
-    // SAFETY: both calls are plain Win32 window operations on the current
-    // process's own console; a null handle (no console) is checked first.
+    // SAFETY: plain Win32 calls on this process's own console; the buffer is
+    // valid for `count` entries and a null window handle is checked first.
     unsafe {
         let hwnd = GetConsoleWindow();
-        if hwnd != 0 {
+        if hwnd == 0 {
+            return;
+        }
+        let mut pids = [0u32; 8];
+        let count = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+        if count == 1 {
             ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// Release builds are windowed-subsystem, so server mode attaches to the
+/// console of the cmd window start.bat opens: the banner stays visible there
+/// and closing that window still stops the server.
+#[cfg(target_os = "windows")]
+fn ensure_server_console() {
+    extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn GetConsoleWindow() -> isize;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    // SAFETY: AttachConsole is a no-op failure if a console is already
+    // attached or the parent has none; the return value is intentionally
+    // ignored (the server works without a console either way).
+    unsafe {
+        if GetConsoleWindow() == 0 {
+            AttachConsole(ATTACH_PARENT_PROCESS);
         }
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 fn hide_console() {}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_server_console() {}
 
 /// Node: `const PORT = Number(process.env.PORT || 8787);` (server.js L31).
 /// An empty or unset `PORT` falls back to 8787; an unparseable value does too.

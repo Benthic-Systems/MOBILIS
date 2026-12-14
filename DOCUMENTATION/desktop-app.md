@@ -13,8 +13,9 @@ For the browser/server mode, the full feature docs and search syntax are in
 ## Launching
 
 - Double-click **`mobilis.exe`** (or run **`start-desktop.bat`**) and the native
-  window opens. The console Windows attaches to a double-clicked exe is hidden
-  automatically.
+  window opens. Release builds are windowed-subsystem, so no console window is
+  created at all; server mode re-attaches to the console of the cmd window that
+  `start.bat` opens.
 - `--desktop` / `--gui` are still accepted for compatibility, but they are no
   longer needed. Build once with `cargo build --release`
   (`target\release\mobilis.exe`); `eframe`/`egui` are already in `Cargo.toml`.
