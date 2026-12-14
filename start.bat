@@ -11,8 +11,10 @@ if not exist "%EXE%" (
 )
 start "MOBILIS Server" /MIN cmd /c "%EXE%" --server
 timeout /t 2 /nobreak >nul
-start "" http://localhost:8787
-echo MOBILIS is running at http://localhost:8787
+set "OPEN_PORT=%PORT%"
+if "%OPEN_PORT%"=="" set "OPEN_PORT=8787"
+start "" http://localhost:%OPEN_PORT%
+echo MOBILIS is running at http://localhost:%OPEN_PORT%
 echo Close the minimized "MOBILIS Server" window to stop it.
 timeout /t 4 /nobreak >nul
 exit /b

@@ -4,6 +4,14 @@
 > reference for the server-mode HTTP surface. The current source of truth is the Rust code
 > in `src/` (`serve.rs`, `router.rs`, `routes_misc.rs`). The app is now MOBILIS and
 > `mobilis.exe` opens the native window by default; `--server` starts this API.
+>
+> **Superseded 2026-12-14 by commits `ce11250` / `4778091`:** the probe below is kept
+> verbatim as a historical record, but four things have changed. The server now binds
+> **`127.0.0.1`** by default (`MOBILIS_HOST` overrides the host, `PORT` still overrides the
+> port); `public/` is resolved from the **app root** via `paths::public_dir()`, not from the
+> process working directory; the startup banner is **`  MOBILIS`**, not `MOBILIS Dashboard`;
+> and `GET /media/` now returns **`206 Partial Content`** for a valid `Range` header.
+> §9 records the current behavior; treat the code and §9 as authoritative over the transcript.
 
 Investigation date: 2026-12-13. Scope: identify the HTTP surface of the compiled
 Rust replacement for `server.js`, so a native Rust desktop GUI can either talk to
@@ -28,6 +36,9 @@ no pre-existing process was stopped.
 * Default listen address is `0.0.0.0:8787`; **`PORT` env var overrides the port**
   (verified: `PORT=8799`). The UI is served from **`./public` relative to the
   process working directory** (copy `public/` next to the exe).
+  **Superseded 2026-12-14:** current builds bind `127.0.0.1` by default
+  (`MOBILIS_HOST` overrides the host) and serve `public/` from `paths::public_dir()`
+  (app-root based), not from the working directory. See §9.
 * **The Rust source exists on the remote `main` branch** (commit `7888d2e`,
   "feat: complete the Rust rewrite — port every route, drop the Node server").
   There is **no separate rust-named branch or tag**; only `refs/heads/main` and
@@ -81,6 +92,10 @@ Startup stdout (exact):
   Items: 0
   Video thumbs: ffmpeg not found - videos keep the placeholder icon (install ffmpeg to enable them)
 ```
+
+> The `  MOBILIS Dashboard` banner is from that earlier build; current builds print
+> `  MOBILIS` (`src/main.rs:157`). Likewise, the `0.0.0.0:8799` listener below was the old
+> default; current builds bind `127.0.0.1` unless `MOBILIS_HOST` is set. See §9.
 
 Listener: `0.0.0.0:8799`, owning PID 16280. A single 1×1 PNG was imported into
 the isolated archive to observe item/media/thumb/Danbooru response shapes.
@@ -223,6 +238,11 @@ Post object (exact field names, observed live and confirmed in `src/danbooru.rs`
 | GET, HEAD | `/thumb/{id}` | Serves cached `data/thumbs/<id>.jpg` as `image/jpeg`, generating it on demand for supported images (and videos when ffmpeg exists). 404 `Not found` / `No thumbnail`. |
 | GET, HEAD | `/*` | Static file from `./public`; `/` maps to `index.html`. MIME by extension, `Cache-Control: no-cache`. Errors: 400 `Bad path`, 403 `Forbidden`, 404 `Not found`, 500 `Server error`. HEAD returns an empty body with correct Content-Length. |
 
+> The `./public` wording above is the 2026-12-13 probe record (the file was copied next to
+> the exe to test serving). Current `src/serve.rs:60` resolves static files through
+> `paths::public_dir()` — `public/` under the exe-root app root, never the process working
+> directory. See §9.
+
 ---
 
 ## 5. Observed response shapes (exact, from the isolated probe)
@@ -349,23 +369,28 @@ Field-name strings include: for items — `id`, `filename`, `path`, `title`,
 `keepId`, `keepReason`, `results_found`, `setContentRating`, `collection-items`,
 `scan`, `app`, `version`, `exportedAt`.
 
-Other startup/runtime strings: `0.0.0.0`, `PORT`, `MOBILIS Dashboard`,
+Other startup/runtime strings (historical probe build): `0.0.0.0`, `PORT`, `MOBILIS Dashboard`,
 `Open:  http://localhost:`, `Files: `, `Items: `,
 `ffmpeg not found ...`, `Method not allowed`, `application/json; charset=utf-8`,
 `Allow`, `GET`, `Invalid post id`, `Post not found`, `Invalid limit`,
 `Invalid page`, `Bad path`, `Forbidden`, `Content-Range`, `bytes */`,
 `Accept-Ranges`, `no-cache`, `Not found`, `Server error`.
 
+> Current builds additionally embed `127.0.0.1`, `MOBILIS_HOST` and the bare `MOBILIS`
+> banner; the probe's `0.0.0.0` and `MOBILIS Dashboard` strings are superseded (§9).
+
 ---
 
 ## 7. Caveats and discrepancies
 
-1. **Range requests.** `src/serve.rs` (remote `main`) implements single-range
-   `206 Partial Content` with `Content-Range`, but the running exe answered
-   `200 OK` with the full 70-byte body for `Range: bytes=0-9` (verified with
-   curl and .NET HttpClient; the header was definitely sent). The exe also
-   advertises `Accept-Ranges: bytes`. Treat live behavior as authoritative;
-   this looks like a build/revision difference rather than a source issue.
+1. **Range requests (superseded 2026-12-14).** `src/serve.rs` (remote `main`) implements
+   single-range `206 Partial Content` with `Content-Range`, but the probe exe answered
+   `200 OK` with the full 70-byte body for `Range: bytes=0-9` (verified with curl and .NET
+   HttpClient; the header was definitely sent). That exe also advertised
+   `Accept-Ranges: bytes`. The `200` was a build/revision difference: current
+   `src/serve.rs:151-198` returns `206 Partial Content`, `Content-Range: bytes <start>-<end>/<size>`,
+   `Accept-Ranges: bytes`, and `416` with `Content-Range: bytes */<size>` for an invalid
+   range. Treat the current source and a current build as authoritative — see §9.
 2. **Local vs remote checkout.** The local `C:\MOBILIS` working tree is at
    `b0215fe` (Node `server.js`, no `Cargo.toml`). The Rust source is on remote
    `main` at `7888d2e`. Fetching it into a separate Temp bare repo is safe; do
@@ -386,7 +411,9 @@ Other startup/runtime strings: `0.0.0.0`, `PORT`, `MOBILIS Dashboard`,
 
 * Easiest integration: talk HTTP to `mobilis.exe` on port 8787 (or a chosen
   `PORT`) using the table in §4; the GUI only needs `GET /api/state`, the
-  mutation endpoints, and `/media/`, `/thumb/`.
+  mutation endpoints, and `/media/`, `/thumb/`. Current builds bind `127.0.0.1`
+  (set `MOBILIS_HOST` only if you intentionally need another interface); there
+  is no authentication, so do not expose the API to a network. See §9.
 * If replacing the exe: clone remote `main` commit `7888d2e`, reuse
   `src/router.rs` dispatch verbatim (it is a faithful port of `server.js`), and
   keep the response shapes in §5 for frontend compatibility.

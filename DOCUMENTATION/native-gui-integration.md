@@ -4,7 +4,7 @@
 > (`--desktop` / `--gui`, now the default mode). The old `desktop/` prototype crate it
 > warns about has since been deleted. The notes below are kept as the design rationale.
 
-Scope: read-only audit of the Rust rewrite at `C:\MOBILIS` (commit `7888d2e`, 17 modules under `src/`), plus `Cargo.toml`. Files inspected: `src/models.rs`, `src/store.rs`, `src/search.rs`, `src/paths.rs`, `src/state.rs`, `src/stats.rs`, `src/wiki_core.rs`, `src/media.rs`, `src/serve.rs`, `src/router.rs`, `src/main.rs`, `src/http.rs`, `src/normalize.rs`, and the pre-existing `desktop/` crate. No source was modified and no server/app was run.
+Scope: read-only audit of the Rust rewrite at `C:\MOBILIS` (commit `7888d2e`, 17 modules under `src/`), plus `Cargo.toml`. Files inspected: `src/models.rs`, `src/store.rs`, `src/search.rs`, `src/paths.rs`, `src/state.rs`, `src/stats.rs`, `src/wiki_core.rs`, `src/media.rs`, `src/serve.rs`, `src/router.rs`, `src/main.rs`, `src/http.rs`, `src/normalize.rs`, and the pre-existing `desktop/` prototype crate (since deleted — see the status note above and commit `81bc079`). No source was modified and no server/app was run.
 
 ## 0. Bottom line / firm recommendation
 
@@ -13,8 +13,8 @@ Scope: read-only audit of the Rust rewrite at `C:\MOBILIS` (commit `7888d2e`, 17
 Reasons (details in section 8):
 
 1. **Zero duplication.** Every reusable backend helper is `pub` inside its module, and a sibling `mod desktop_ui;` in the same crate root can reach all of them as `crate::store::…`, `crate::search::…`, etc. No `lib.rs` refactor, no re-export shim, no duplicated schema.
-2. **`paths::root()` resolves from `current_exe()`** (`C:\MOBILIS\src\paths.rs:15`). A second binary built to a different folder resolves `data/`, `config.json`, `public/` and the archive root to the wrong place. The `--desktop` path keeps the same executable location that `start.bat` already expects.
-3. **The existing `desktop/` crate is exactly the anti-pattern to avoid** — a full duplicate of the data model and search engine that has already drifted from the real one (`rating: i32` vs real `f64`; `phash: String` vs real `Option<String>`; a `Collection.name` field that does not exist in the real `Collection`; a much weaker, differently-behaving search; `CARGO_MANIFEST_DIR`-based root instead of exe-based root; a separate `Cargo.lock`). Reuse the real crate instead.
+2. **`paths::root()` resolves from `current_exe()`** (`C:\MOBILIS\src\paths.rs:15`): it walks up from the exe directory to the nearest ancestor with `config.json` or `public/index.html` (the app root), falling back to the exe directory. A build in `target\release\` therefore finds the real repository root instead of an empty archive. A second binary built to an unrelated folder can still land on the wrong root (or the exe-directory fallback), so the `--desktop` path — which keeps the same executable location `start.bat` expects — remains the safe choice.
+3. **The then-existing `desktop/` prototype crate (now deleted) was exactly the anti-pattern to avoid** — it was a full duplicate of the data model and search engine that had already drifted from the real one (`rating: i32` vs real `f64`; `phash: String` vs real `Option<String>`; a `Collection.name` field that does not exist in the real `Collection`; a much weaker, differently-behaving search; `CARGO_MANIFEST_DIR`-based root instead of exe-based root; a separate `Cargo.lock`). Reuse the real crate instead.
 4. **One dependency graph.** Reuse the existing `tokio` (rt-multi-thread, fs, process, sync, time) and `image` (`jpeg,png,gif,bmp,tiff`) features instead of paying for a second `eframe`-only lockfile.
 
 The only genuinely new dependency needed is `eframe`/`egui`; everything else (serde, serde_json, image, tokio, chrono, url, uuid) is already present.
@@ -163,7 +163,7 @@ impl Query {
 
 | Function | Signature | Purpose |
 |---|---|---|
-| `paths::root` | `pub fn root() -> &'static Path` | Executable's parent dir, falling back to cwd; cached in `OnceLock`. Mirrors Node `__dirname`. |
+| `paths::root` | `pub fn root() -> &'static Path` | Walks up from the exe directory to the nearest ancestor containing `config.json` or `public/index.html` (the app root), falling back to the exe directory; cached in `OnceLock`. Mirrors Node `__dirname`. |
 | `public_dir` / `data_dir` / `data_file` / `db_file` / `wiki_image_dir` / `backup_dir` / `thumb_dir` / `phash_dir` / `download_dir` / `config_file` | `pub fn …() -> PathBuf` | `<root>/public`, `<root>/data`, `<root>/data/archive.json`, `<root>/data/archive.db`, `<root>/data/wiki-images`, `<root>/data/backups`, `<root>/data/thumbs`, `<root>/data/phash`, `<root>/downloads`, `<root>/config.json`. |
 | `resolve_archive_root` | `pub fn resolve_archive_root(config: &Config) -> PathBuf` | `resolve_path(root(), &config.archiveRoot)`; absolute `archiveRoot` wins, relative resolves under root. |
 | `resolve_path` | `pub fn resolve_path(base: &Path, target: &str) -> PathBuf` | Lexical `path.resolve`. |
@@ -256,7 +256,7 @@ Inside `desktop_ui::run()`:
 Why not a second binary:
 - A `[[bin]]` target in the same package is a **separate crate root**; it cannot see `mod store;` etc. declared privately in `main.rs`. You would need to introduce `src/lib.rs` with `pub mod …` and convert `main.rs` to use it — more churn than one `mod` line, and it changes the shape of a just-landed rewrite.
 - A separate crate (the existing `desktop/`) has to redefine every struct and reimplement search/stats — guaranteed drift (already observed).
-- `paths::root()` is exe-relative; a differently located binary reads/writes the wrong data directory.
+- `paths::root()` discovers the app root by walking up from the exe (falling back to the exe directory), so a differently located binary can still read/write the wrong data directory — keep a single binary at the app root.
 - Duplicate `Cargo.lock` / feature sets (`desktop/Cargo.toml` enables only `image/jpeg`, which is insufficient for the crate's `media.rs` code paths that call `image::open` on TIFF/GIF/BMP/PNG).
 - A `--desktop` flag keeps one artifact, one install location, one lockfile, and lets the server remain the default mode.
 

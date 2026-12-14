@@ -20,18 +20,21 @@ Build once with `cargo build --release` (the binary is
   unless `PORT` is set (see [Port](#port)).
 
 Both launchers look for `mobilis.exe` at the app root first, then
-`target\release\mobilis.exe`. The app reads `config.json` and `data/` next to the
-**exe itself**, so keep a copy of `mobilis.exe` at the app root (beside
-`config.json` and `data/`) to work on the real archive.
+`target\release\mobilis.exe`. The app finds its root by walking up from the exe to
+the nearest ancestor containing `config.json` or `public/index.html`, so a freshly
+built binary in `target\release\` still resolves to the real app root (`config.json`,
+`data/` and `public/`). A standalone exe with no such ancestor uses its own folder
+as the root. It's still a good idea to keep `mobilis.exe` at the app root, beside
+`config.json` and `data/`.
 
 Don't run both modes at the same time — they share the same data files
 (`config.json`, `data/archive.json` or `data/archive.db`, thumbnails, fingerprints
 and backups) and there is no cross-process lock, so the last save wins.
 
 Both modes are the same single self-contained binary: no runtime installs, no account.
-Everything stays on your machine — only the optional **Link** import and SauceNAO
-reverse-image search use the internet, and video thumbnails use **ffmpeg** if you
-have it installed.
+Everything stays on your machine — only the optional **Link** import, the optional
+**URL** import (gallery-dl / yt-dlp), and SauceNAO reverse-image search use the
+internet, and video thumbnails use **ffmpeg** if you have it installed.
 
 ## Name
 
@@ -56,7 +59,8 @@ say what the app does, so the subtitle does.
 - Settings live in `config.json`.
 - Nothing is uploaded from your archive. The exceptions are the optional **Link**
   import (fetches a public post/image) and the optional SauceNAO reverse-image
-  search — both ask for confirmation before anything leaves your PC.
+  search — both ask for confirmation before anything leaves your PC. The optional
+  **URL** import (gallery-dl / yt-dlp) downloads media from a URL you provide.
 
 ## Adding media
 
@@ -64,7 +68,9 @@ say what the app does, so the subtitle does.
 2. **Folder** — scan a folder on this PC (including subfolders). Subfolder names are
    used to infer series and artist. Choose *Move* to clear the source files.
 3. **Link** — import from a Twitter/X post or a direct image URL (see below).
-4. Exact duplicates are detected by SHA-256 hash and skipped by default.
+4. **URL** — import from a URL using an external downloader (**gallery-dl** or
+   **yt-dlp**, if installed); this downloads media from the internet.
+5. Exact duplicates are detected by SHA-256 hash and skipped by default.
 
 ## Importing from a link
 
@@ -120,8 +126,9 @@ is in the archive (or in a wiki page), it is suggested everywhere:
 ### Wiki pages
 
 The **📖 Wiki** section is a Danbooru-style tag encyclopedia. Each entry has a canonical
-name, a type (artist, series, character or general), other names/handles (aliases),
-profile or reference links, notes, and a gallery of everything in the archive tagged
+name, a type — artist, copyright (shown as Series in the UI), character or general —
+other names/handles (aliases), profile or reference links, notes, and a gallery of
+everything in the archive tagged
 with it. Aliases work as search terms: `char:usagi` finds items tagged `sailor_moon` if
 `usagi` is listed as an alias.
 
@@ -135,7 +142,7 @@ Renaming a wiki entry updates the matching artist/series/tags on every item.
 ```
 char:sailor_moon                 character tag
 artist:yume                      artist name or artist tag
-series:sailor_moon               series (also copy:, fandom:)
+series:sailor_moon               series (also copyright:, copy:, fandom:)
 tag:"blue dress"                 any tag, exact phrase
 rating:s | rating:q | rating:e    safe / suggestive / explicit
 fav:yes                          favorites
@@ -144,7 +151,7 @@ source:x.com                     source link, handle or author
 type:image | type:video          media kind (also matches a MIME substring)
 after:2024-01-31                 added on/after this date (also since:)
 before:2024-12-31                added on/before this date (also until:)
-size:>2mb                        file size (also filesize:; ops > >= < <= =,
+size:>2mb                        file size (also filesize:, bytes:; ops > >= < <= =,
                                  units kb mb gb tb; the default operator is >=)
 -word                            exclude
 plain words                      title, notes, filename, tags
@@ -163,7 +170,8 @@ as you type.
   startup and extracts a frame right after import (or on first request). Without
   ffmpeg, videos keep a placeholder icon in the grid — playback in the details panel
   is unaffected.
-- Delete `data/thumbs` to force a full rebuild.
+- In browser/server mode, delete `data/thumbs` to force a full rebuild. The native
+  desktop app only decodes cached thumbnails and does not generate them.
 
 ## Duplicates
 
@@ -230,7 +238,8 @@ In **Settings** you can change:
 
 - Archive folder (relative to the app, or an absolute path like `D:\Fanart`)
 - Folder layout template — tokens: `{fandom}`, `{artist}`, `{title}`, `{tag}`,
-  `{name}`, `{ext}`, `{filename}`, `{year}`, `{date}`, `{type}`, `{contentRating}`
+  `{tags}`, `{name}`, `{ext}`, `{filename}`, `{year}`, `{month}`, `{day}`, `{date}`,
+  `{type}`, `{contentRating}` (`{id}` is available for file renames only)
 - Default series / artist / content rating
 - Duplicate handling (skip or keep both)
 - Storage backend — JSON file or SQLite database (bundled)

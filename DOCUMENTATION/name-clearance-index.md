@@ -2,6 +2,8 @@
 
 **Research date:** 2026-12-13. **Scope:** web/GitHub/app-store searches, crates.io and npm registry lookups, USPTO/WIPO/EUIPO trademark searches via public databases, and RDAP/WHOIS domain checks. Nothing was purchased or registered; no project files other than this report were touched.
 
+> **Status:** Historical naming research — the shipped product name is **MOBILIS** (see [README.md](../README.md)); the ARARAT recommendation below was not adopted.
+
 ## Bottom line
 
 **"Index" alone is not safe as a standalone product name** — it is a generic English word with extreme search noise, multiple existing apps literally named *Index* (including a visual-reference app for designers), a famous art-database called *Art Index*, and a well-known FGO fan-tool ecosystem that already uses "index"-style naming. It is usable only as a hidden internal term or as part of a much more distinctive compound.

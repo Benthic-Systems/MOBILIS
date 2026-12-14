@@ -45,15 +45,21 @@ These expansions leverage our differentiators and close the gaps users currently
 - **P2 Bulk reorganize** — the **Reorganize** action (`POST /api/reorganize`,
   `routes_misc::reorganize`) moves existing files to the current template.
 - **P3 Search syntax reference** — the README has the full operator table.
+- **P4 Native-window parity** — the desktop window now handles imports (add media /
+  folder / link / URL), settings editing, bulk actions, SauceNAO "Find source",
+  collection and wiki editing, and full-size image preview. See
+  [desktop-app.md](desktop-app.md) → *What's in the window*.
 
 ### Still open
 
-- **Native-window parity** with the browser UI: imports (add media / folder / link /
-  URL), settings editing, bulk mode, SauceNAO, collection and wiki editing,
-  full-size media playback. See
-  [desktop-app.md](desktop-app.md) → *Feature parity*.
-- **Autocomplete / tag suggestions** in the native editors (the browser has them).
-- **Mobile/responsive polish** for the browser dashboard.
+- [ ] **Video playback in the native window** — video items show a still frame
+      (ffmpeg) or a placeholder; motion/audio playback opens in the OS player.
+- [ ] **Danbooru API in the native window** — the read-only
+      `/danbooru/v1/posts.json` HTTP API exists only in server mode; desktop
+      mode opens no port.
+- [ ] **Autocomplete / tag suggestions** in the native editors (the browser has them).
+
+See [desktop-app.md](desktop-app.md) → *Feature parity*.
 
 ---
 

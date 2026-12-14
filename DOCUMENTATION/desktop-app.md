@@ -1,8 +1,9 @@
 # MOBILIS native desktop app
 
 A focused guide to the native egui/eframe window. It is the **same `mobilis.exe`**
-as the browser/server mode, launched with `--desktop`; there is no second binary,
-no HTTP client and no duplicated data model. `src/desktop_ui.rs` is a thin view
+as the browser/server mode, opened by double-clicking `mobilis.exe` (no flag
+required); there is no second binary, no HTTP client and no duplicated data model.
+`src/desktop_ui.rs` is a thin view
 over the real backend modules: `store::load_state`, `router::Query`,
 `search::filter_items`, `models::Item` and `paths::thumb_dir`.
 
@@ -26,18 +27,22 @@ For the browser/server mode, the full feature docs and search syntax are in
   detection or `store::backfill_dimensions` that server startup does. `public/`
   is not needed. (The `#[tokio::main]` runtime is created, but the GUI uses only
   blocking/synchronous `store` helpers.)
-- `eframe::run_native` opens a window titled **MOBILIS**, default 1400 × 900
-  logical points, and `DesktopApp::new()` loads the archive with
-  `store::load_state()`: creates `data/`, `data/wiki-images`, `data/thumbs`,
+- `eframe::run_native` opens a window titled **MOBILIS**, default 1500 × 940
+  logical points (minimum 900 × 600), and `DesktopApp::new()` loads the archive
+  with `store::load_state()`: creates `data/`, `data/wiki-images`, `data/thumbs`,
   `data/phash`, reads (or creates) `config.json`, loads `data/archive.json` or
   `data/archive.db` per `config.backend` (migrating from the other store if the
   active one is empty), and creates the resolved archive root. The status line
   then reads `Loaded N items`.
-- **Paths are exe-relative.** `paths::root()` is the executable's parent
-  directory (not the working directory), so `config.json`, `data/...` and the
-  default `archive/` root resolve next to the exe. Keep `mobilis.exe` at the app
-  root beside `config.json` and `data/`; running the copy inside
-  `target\release\` makes that folder the app root and shows an empty archive.
+- **Paths resolve from an app root discovered by walking up from the exe.**
+  `paths::root()` starts at the executable's directory (not the working directory)
+  and walks up to the nearest ancestor containing `config.json` or
+  `public/index.html`, so `config.json`, `data/...` and the default `archive/`
+  root resolve to that app root. A fresh build in `target\release\` therefore
+  resolves to the repository root (e.g. `C:\MOBILIS`), not an empty archive; if
+  no ancestor looks like an app root, the exe's own directory is the fallback.
+  Keeping `mobilis.exe` at the app root beside `config.json` and `data/` remains
+  the simplest layout.
 
 ## What's in the window
 
@@ -99,11 +104,6 @@ every frame.
 - Values matching a wiki entry name/alias expand to that entry's name plus its
   aliases (`search_names`). Tag categories come from `config.tagCategories`,
   wiki entries, and the artist/series sets built by `category_context`.
-- **Quoted values:** a token beginning with `"` keeps spaces
-  (`"blue dress"`). Tokenization splits on whitespace *before* looking for the
-  colon, so a `key:"two words"` token cannot work as written; the README's
-  `tag:"blue dress"` example is not a valid phrase query in the Rust engine.
-
 ### Sort modes
 
 | Label | `sort` value | Behavior |

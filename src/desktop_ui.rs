@@ -488,6 +488,9 @@ struct DesktopApp {
     /// SauceNAO state: a lookup is in flight, and the last results.
     sauce_loading: bool,
     sauce_results: Option<(String, Value)>,
+    /// Pending reverse-search awaiting the privacy confirmation:
+    /// (item id, stored path, filename, mime).
+    sauce_confirm: Option<(String, String, String, String)>,
     /// Bulk selection mode and its controls.
     select_mode: bool,
     selected_ids: HashSet<String>,
@@ -570,6 +573,7 @@ impl DesktopApp {
             phash_pending: 0,
             sauce_loading: false,
             sauce_results: None,
+            sauce_confirm: None,
             select_mode: false,
             selected_ids: HashSet::new(),
             bulk_tags: String::new(),
@@ -2413,14 +2417,9 @@ impl DesktopApp {
                             self.error =
                                 Some("Only images can be reverse-searched.".to_string());
                         } else {
-                            let root = paths::resolve_archive_root(&self.db.config);
-                            match paths::from_stored_path(&root, &stored) {
-                                Ok(full) => self.spawn_sauce(ctx, id, full, filename, mime),
-                                Err(err) => {
-                                    self.error =
-                                        Some(format!("Could not resolve stored path: {err}"))
-                                }
-                            }
+                            // Nothing leaves the machine until the user
+                            // confirms in `sauce_confirm_window` (README promise).
+                            self.sauce_confirm = Some((id, stored, filename, mime));
                         }
                     }
                 });
@@ -3610,6 +3609,74 @@ impl DesktopApp {
         }
     }
 
+    /// Privacy confirmation before anything is sent to SauceNAO (the README
+    /// promise). The file is only read and uploaded after **Send**.
+    fn sauce_confirm_window(&mut self, ctx: &egui::Context) {
+        let Some((id, stored, filename, mime)) = self.sauce_confirm.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut send = false;
+        let mut cancel = false;
+        egui::Window::new("Send to SauceNAO?")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(430.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "MOBILIS will ask saucenao.com - a third-party reverse-image \
+                         service - where this file came from.",
+                    )
+                    .size(12.5),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("File: {filename}"))
+                        .size(11.0)
+                        .color(MUTED),
+                );
+                ui.label(
+                    RichText::new(
+                        "Only this image is uploaded; nothing else from your archive leaves your PC.",
+                    )
+                    .size(11.0)
+                    .color(MUTED_2),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Send").strong().color(Color32::WHITE),
+                            )
+                            .fill(ACCENT),
+                        )
+                        .clicked()
+                    {
+                        send = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if !open || cancel {
+            self.sauce_confirm = None;
+            return;
+        }
+        if !send {
+            return;
+        }
+        self.sauce_confirm = None;
+        let root = paths::resolve_archive_root(&self.db.config);
+        match paths::from_stored_path(&root, &stored) {
+            Ok(full) => self.spawn_sauce(ctx, id, full, filename, mime),
+            Err(err) => self.error = Some(format!("Could not resolve stored path: {err}")),
+        }
+    }
+
     /// Reorganize / bulk rename window backed by `desktop_files`.
     fn files_window(&mut self, ctx: &egui::Context) {
         if !self.show_files {
@@ -3727,6 +3794,7 @@ impl DesktopApp {
         self.link_window(ctx);
         self.url_window(ctx);
         self.sauce_window(ctx);
+        self.sauce_confirm_window(ctx);
         self.files_window(ctx);
 
         if self.show_duplicates {
