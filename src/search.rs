@@ -1,9 +1,9 @@
 //! filterItems + search helpers — ports of server.js L814-997.
 //!
 //! `tokenizeSearch`, `searchNames`, `tokenMatches`, `categoryContext` and the
-//! `filterItems` query pipeline live here. Owned by the search/stats agent.
+//! `filterItems` query pipeline live here.
 //!
-//! `Query` (crate::router::Query) stands in for Node's URLSearchParams: ordered
+//! `Query` (crate::query::Query) stands in for Node's URLSearchParams: ordered
 //! key/value pairs, first-match `get`, form-encoding decoding.
 
 use std::cmp::Ordering;
@@ -13,12 +13,12 @@ use serde_json::Value;
 
 use crate::jsutil::{js_slice, js_to_string};
 use crate::models::{Item, CATEGORIES, WIKI_TYPES};
-use crate::router::Query;
+use crate::query::Query;
 use crate::state::Db;
 use crate::wiki_core::{find_wiki, wiki_key};
 
 /* ------------------------------------------------------------------ */
-/* JS semantics helpers shared with stats.rs / danbooru.rs             */
+/* JS semantics helpers                                                 */
 /* ------------------------------------------------------------------ */
 
 /// The ECMAScript `\s` character class: [\t\n\v\f\r \u00A0\u1680\u2000-\u200A

@@ -1,9 +1,9 @@
 //! Synchronous data layer for file operations in the native desktop window.
 //!
-//! Ports `routes_misc::reorganize` (POST /api/reorganize) and
-//! `routes_misc::rename` (POST /api/rename — preview and apply) for the egui
-//! UI, which owns the `Db` directly: there is no `AppState`, Tokio runtime or
-//! HTTP body here. Only `std::fs` and the existing `paths` helpers are used, so
+//! In-process counterparts of the old browser `/api/reorganize` and
+//! `/api/rename` actions for the egui UI, which owns the `Db` directly: there is
+//! no Tokio runtime or HTTP body here. Only `std::fs` and the existing `paths`
+//! helpers are used, so
 //! no on-disk schema is redefined.
 //!
 //! Every move is best-effort per item: failures land in the returned
@@ -39,10 +39,10 @@ pub struct FileReport {
 }
 
 /// Move every archived file to the folder layout described by
-/// `config.organizeTemplate`, mirroring `routes_misc::reorganize`.
+/// `config.organizeTemplate`.
 ///
 /// The metadata `Value` handed to [`relative_path_for`] is produced exactly as
-/// in the server route — `serde_json::to_value(item)` — so the same
+/// in the old route — `serde_json::to_value(item)` — so the same
 /// `{fandom}/{artist}/{filename}` tokens (including the `extra` fields) are
 /// available. A file already at its desired stored path counts as unchanged;
 /// a missing file counts as an error (the route skips it silently, but the
@@ -127,7 +127,7 @@ pub struct RenameRow {
 }
 
 /// Compute the bulk-rename preview without touching disk, mirroring the
-/// `dryRun: true` branch of `routes_misc::rename`.
+/// `dryRun: true` branch of the old rename handler.
 ///
 /// Every item in `db` is planned. Tokens come from [`tokens_for`] with the
 /// same metadata `Value` the route uses; `{id}` is supplied from the item id,
@@ -246,7 +246,7 @@ pub fn rename_preview(db: &Db, template: &str) -> Vec<RenameRow> {
 }
 
 /// Apply a preview produced by [`rename_preview`], mirroring the `dryRun:
-/// false` branch of `routes_misc::rename`.
+/// false` branch of the old rename handler.
 ///
 /// Rows carrying an `error` are skipped, as are ids that no longer exist.
 /// Duplicate ids are applied once. A conflicting destination is reported as
@@ -332,7 +332,7 @@ pub fn rename_apply(db: &mut Db, rows: &[RenameRow]) -> FileReport {
 }
 
 /// Render a filename template with the hand-rolled `{key}` substitution used
-/// by `routes_misc::rename` (no regex crate is needed). Unknown keys stay
+/// by the old rename handler (no regex crate is needed). Unknown keys stay
 /// literal, and a malformed `{` is preserved verbatim.
 fn apply_template(template: &str, tokens: &Tokens, id: &str) -> String {
     let mut name = String::with_capacity(template.len());
@@ -370,7 +370,7 @@ fn apply_template(template: &str, tokens: &Tokens, id: &str) -> String {
 }
 
 /// Token lookup mirroring `Object.prototype.hasOwnProperty.call(tokens, key)`
-/// in `routes_misc::rename`: JS `contentRating` / `type` map to the Rust
+/// in the old rename handler: JS `contentRating` / `type` map to the Rust
 /// `content_rating` / `kind` fields of [`Tokens`].
 fn token_value(tokens: &Tokens, key: &str) -> Option<String> {
     let value = match key {

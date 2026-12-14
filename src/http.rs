@@ -1,107 +1,18 @@
-//! HTTP plumbing: JSON/error responses, size-limited body reading, downloads
-//! and CSV export — ports of server.js L258-308 plus csvCell/itemsToCsv
-//! (L310-330).
+//! Shared error type and CSV export helper.
+//!
+//! The HTTP plumbing (status codes, body readers, downloads) went away with
+//! the server; what remains here is used by the remote helpers and the native
+//! backup/export panel.
 
-use std::path::Path;
-
-use axum::body::Body;
-use axum::http::{Response, StatusCode};
-use axum::response::IntoResponse;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::jsutil::js_to_string;
 use crate::models::{Item, CSV_COLUMNS};
 
-/// readBody default limit (server.js L289).
-pub const JSON_BODY_LIMIT: usize = 4 * 1024 * 1024;
-/// MAX_UPLOAD (server.js L32).
-pub const MAX_UPLOAD: usize = 200 * 1024 * 1024;
-
-/// Error kinds the top-level dispatcher maps to status codes, mirroring the
-/// coded errors thrown by server.js (TOO_LARGE -> 413, BAD_JSON -> 400,
-/// anything else -> 500 with console.error).
+/// Error produced by the remote helpers; carries the thrown JS-style message.
 #[derive(Debug)]
 pub enum AppError {
-    TooLarge,
-    BadJson,
     Msg(String),
-}
-
-impl From<AppError> for Response<Body> {
-    fn from(err: AppError) -> Self {
-        err.into_response()
-    }
-}
-
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response<Body> {
-        match self {
-            AppError::TooLarge => send_json(413, &serde_json::json!({ "error": "File too large" })),
-            AppError::BadJson => send_json(400, &serde_json::json!({ "error": "Invalid JSON body" })),
-            AppError::Msg(msg) => {
-                eprintln!("{}", msg);
-                let message = if msg.is_empty() { "Server error" } else { msg.as_str() };
-                send_json(500, &serde_json::json!({ "error": message }))
-            }
-        }
-    }
-}
-
-/// sendJson from server.js L279-287.
-pub fn send_json(status: u16, value: &Value) -> Response<Body> {
-    let body = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
-    Response::builder()
-        .status(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .header("Content-Type", "application/json; charset=utf-8")
-        .header("Content-Length", body.len())
-        .header("Cache-Control", "no-store")
-        .body(Body::from(body))
-        .unwrap_or_else(|_| Response::new(Body::empty()))
-}
-
-/// Direct JSON error response for handlers that signal their own status.
-pub fn json_error(status: u16, message: &str) -> Response<Body> {
-    send_json(status, &serde_json::json!({ "error": message }))
-}
-
-/// sendDownload from server.js L258-267.
-pub async fn send_download(path: &Path, download_name: &str) -> Result<Response<Body>, AppError> {
-    let data = tokio::fs::read(path)
-        .await
-        .map_err(|e| AppError::Msg(e.to_string()))?;
-    Ok(Response::builder()
-        .status(StatusCode::OK)
-        .header("Content-Type", "application/octet-stream")
-        .header(
-            "Content-Disposition",
-            format!("attachment; filename=\"{}\"", download_name),
-        )
-        .header("Content-Length", data.len())
-        .header("Cache-Control", "no-store")
-        .body(Body::from(data))
-        .unwrap_or_else(|_| Response::new(Body::empty())))
-}
-
-/// readBody from server.js L289-301: accumulate the body, rejecting anything
-/// larger than the limit (Node destroys the socket at that point). axum's
-/// to_bytes enforces the same cap; any failure surfaces as TOO_LARGE, which
-/// is the only realistic error here (the frontend never exceeds the caps).
-pub async fn read_body(body: Body, limit: usize) -> Result<Vec<u8>, AppError> {
-    match axum::body::to_bytes(body, limit).await {
-        Ok(bytes) => Ok(bytes.to_vec()),
-        Err(_) => Err(AppError::TooLarge),
-    }
-}
-
-/// readJsonBody from server.js L303-308: empty body reads as {}, invalid
-/// JSON is rejected.
-pub async fn read_json_body(body: Body, limit: usize) -> Result<Value, AppError> {
-    let raw = read_body(body, limit).await?;
-    if raw.is_empty() {
-        return Ok(Value::Object(Map::new()));
-    }
-    let text = String::from_utf8_lossy(&raw);
-    serde_json::from_str::<Value>(&text).map_err(|_| AppError::BadJson)
 }
 
 /// csvCell from server.js L312-315.

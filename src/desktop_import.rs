@@ -1,16 +1,14 @@
 //! Synchronous import logic for the native desktop window.
 //!
-//! This is a thin, blocking port of `routes_misc::import_folder` (POST
-//! /api/import-folder). The GUI owns the `Db` directly (there is no `AppState`,
-//! Tokio runtime or HTTP body to read), so every helper here takes `&Db` /
-//! `&mut Db` and uses only `std::fs` plus the very same backend helpers the
-//! server uses. No on-disk schema is redefined.
+//! This is the blocking, in-process counterpart of the old browser
+//! `/api/import-folder` handler. The GUI owns the `Db` directly, so every
+//! helper here takes `&Db` / `&mut Db` and uses only `std::fs` plus the same
+//! backend helpers. No on-disk schema is redefined.
 //!
-//! Known gap: this module does not compute perceptual hashes. The server
-//! queues those through `media::queue_phashes`, which needs an `AppState` and a
-//! Tokio runtime; imported items keep `phash: None`. Image thumbnails are
-//! generated synchronously via `media::write_image_thumb`; videos still need
-//! ffmpeg through the server queue.
+//! Image thumbnails are generated synchronously via `media::write_image_thumb`;
+//! videos still need ffmpeg. Imported items keep `phash: None`; the user can
+//! fill fingerprints in later with `media::phash_jobs` /
+//! `media::compute_phash_for`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::{Path, PathBuf};
@@ -108,12 +106,12 @@ pub fn scan_folder(path: &Path, recursive: bool) -> Vec<PathBuf> {
     files
 }
 
-/// Import already-present media files into `db`, mirroring
-/// `routes_misc::import_folder` (POST /api/import-folder).
+/// Import already-present media files into `db`. This is the in-process
+/// counterpart of the old browser `/api/import-folder` handler.
 ///
-/// The caller owns the window's `Db` and the dialog inputs, so no `AppState`,
-/// Tokio runtime or HTTP parsing is involved. Nothing is written back to disk
-/// here: call [`save_archive`] (or the GUI's own `save`) afterwards.
+/// The caller owns the window's `Db` and the dialog inputs, so no Tokio runtime
+/// or HTTP parsing is involved. Nothing is written back to disk here: call
+/// [`save_archive`] (or the GUI's own `save`) afterwards.
 ///
 /// `source_root` is the folder the user picked. When it is `Some`, a file at
 /// least two directory levels below it contributes `segments[0]` as the
@@ -123,7 +121,7 @@ pub fn scan_folder(path: &Path, recursive: bool) -> Vec<PathBuf> {
 ///
 /// A single config-dirty flag is shared by the whole batch (both the direct
 /// `normalize_meta` call and the one inside `make_item` report through it)
-/// and flushed once at the end, like `store::save_data` does.
+/// and flushed once at the end.
 pub fn import_files(
     db: &mut Db,
     source_root: Option<&Path>,
@@ -272,7 +270,7 @@ fn import_one(
         dirty,
     );
     // Fill the thumbnail cache synchronously so the new item shows up in the
-    // window right away (videos still need ffmpeg + the async server queue).
+    // window right away (videos still need an ffmpeg frame, done on demand).
     if item.kind != "video" && !item.mime.starts_with("video/") {
         let thumb = crate::paths::thumb_dir().join(format!("{}.jpg", item.id));
         crate::media::write_image_thumb(&full, &thumb);
@@ -401,8 +399,7 @@ pub fn import_buffer(
 }
 
 /// Persist the window's in-memory archive with the same synchronous
-/// primitives `desktop_ui::save` uses (it deliberately avoids the async
-/// `store::save_data`).
+/// primitives `desktop_ui::save` uses.
 ///
 /// A rolling backup is rotated first, then whichever backend the config
 /// selects is written. Config changes are not flushed here: [`import_files`]

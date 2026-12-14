@@ -16,8 +16,8 @@ use crate::models::{Config, VIDEO_EXT};
 /// the exe directory would resolve `config.json` and `data/` to the wrong place
 /// (an empty archive). Walk up from the exe directory to the nearest ancestor
 /// that looks like the app root instead. `config.json` is generated locally and
-/// `public/` is tracked, so either one identifies a real install; a standalone
-/// exe dropped in a fresh folder still uses its own directory as the fallback.
+/// identifies a real install. A standalone exe dropped in a fresh folder uses
+/// its own directory as the fallback.
 pub fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
@@ -29,9 +29,8 @@ pub fn root() -> &'static Path {
             Err(_) => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
         let is_app_root = |dir: &Path| {
-            // `public/index.html` is the real marker. A bare `public` directory
-            // is not enough: C:\Users\Public would otherwise hijack the root.
-            dir.join("config.json").is_file() || dir.join("public").join("index.html").is_file()
+            // `config.json` is generated locally and identifies a real install.
+            dir.join("config.json").is_file()
         };
         let mut dir = Some(start.as_path());
         while let Some(current) = dir {
@@ -44,9 +43,6 @@ pub fn root() -> &'static Path {
     })
 }
 
-pub fn public_dir() -> PathBuf {
-    root().join("public")
-}
 pub fn data_dir() -> PathBuf {
     root().join("data")
 }

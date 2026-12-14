@@ -5,48 +5,31 @@ Danbooru's metadata model, but single-user, offline, and with real folder organi
 
 ## Run it
 
-A fresh clone has **no** `mobilis.exe` at the app root — the root exe is
-gitignored. Build it first:
+MOBILIS is native-only: a single self-contained binary with no browser, no port
+and no server. A fresh clone has **no** `mobilis.exe` at the app root — the root
+exe is gitignored. Build it once:
 
 ```bat
 cargo build --release
 ```
 
-That produces `target\release\mobilis.exe`. You can launch that exe directly:
-the app walks up from the exe to the nearest ancestor containing `config.json`
-or `public/index.html`, so a freshly built binary in `target\release\` still
-resolves to the project root (`config.json`, `data/` and `public/`). If you
-prefer a root exe, copy it next to `config.json` first:
+That produces `target\release\mobilis.exe`. Double-click it to open the native
+egui window. You can also copy it next to `config.json` at the app root and
+double-click that:
 
 ```bat
 copy target\release\mobilis.exe .
 ```
 
-Then start **one** of these modes:
+The app finds `config.json`, `data/` and the default `archive/` root from the
+executable's location (or the nearest parent folder containing `config.json`).
+See [DOCUMENTATION/desktop-app.md](DOCUMENTATION/desktop-app.md) for what the
+window contains and how its search and Save work.
 
-- **Native desktop app** — double-click **`target\release\mobilis.exe`** (or the
-  copied **`mobilis.exe`** at the app root, or **`start-desktop.bat`**) to open
-  the native egui window. No browser, no port and no server needed; `--desktop` /
-  `--gui` are still accepted but no longer required. See
-  [DOCUMENTATION/desktop-app.md](DOCUMENTATION/desktop-app.md) for what the window
-  contains and how its search and Save work.
-- **Browser dashboard** — double-click **`start.bat`** (starts the server and opens
-  the browser), or run **`target\release\mobilis.exe --server`** (or the copied
-  root exe) and open <http://localhost:8787>. Server mode serves `public/` and
-  listens on port 8787 unless `PORT` is set (see [Port](#port)).
-
-Both launchers look for `mobilis.exe` at the app root first, then
-`target\release\mobilis.exe`. A standalone exe with no `config.json` or
-`public/index.html` in any ancestor uses its own folder as the root.
-
-Don't run both modes at the same time — they share the same data files
-(`config.json`, `data/archive.json` or `data/archive.db`, thumbnails, fingerprints
-and backups) and there is no cross-process lock, so the last save wins.
-
-Both modes are the same single self-contained binary: no runtime installs, no account.
-Everything stays on your machine — only the optional **Link** import, the optional
-**URL** import (gallery-dl / yt-dlp), and SauceNAO reverse-image search use the
-internet, and video thumbnails use **ffmpeg** if you have it installed.
+No runtime installs, no account. Everything stays on your machine — only the
+optional **Link** import, the optional **URL** import (gallery-dl / yt-dlp), and
+SauceNAO reverse-image search use the internet, and video thumbnails use
+**ffmpeg** if you have it installed.
 
 ## Name
 
@@ -75,6 +58,8 @@ say what the app does, so the subtitle does.
   **URL** import (gallery-dl / yt-dlp) downloads media from a URL you provide.
 
 ## Adding media
+
+All import paths live in the native window:
 
 1. **Add media** — drag & drop images/videos from your desktop, or pick files.
 2. **Folder** — scan a folder on this PC (including subfolders). Subfolder names are
@@ -173,16 +158,13 @@ as you type.
 
 ## Thumbnails & video previews
 
-- Image thumbnails are generated automatically by the app and cached in
-  `data/thumbs`. They're created right after import (or on first request) and
-  served from `/thumb/<id>`. Formats the app can't decode (e.g. WebP, AVIF) get
-  no thumbnail — the grid then falls back to the original file.
-- Videos get thumbnails too **when ffmpeg is on your PATH**. The app detects ffmpeg at
-  startup and extracts a frame right after import (or on first request). Without
-  ffmpeg, videos keep a placeholder icon in the grid — playback in the details panel
-  is unaffected.
-- In browser/server mode, delete `data/thumbs` to force a full rebuild. The native
-  desktop app only decodes cached thumbnails and does not generate them.
+- Image thumbnails are generated automatically by the app right after import (or on
+  first use) and cached in `data/thumbs`. Formats the app can't decode (e.g. WebP,
+  AVIF) get no thumbnail — the grid then falls back to the original file.
+- Videos get thumbnails too **when ffmpeg is on your PATH**. The app detects ffmpeg
+  and extracts a frame right after import. Without ffmpeg, videos keep a placeholder
+  icon in the grid; motion/audio playback opens in your OS player.
+- Delete `data/thumbs` to force a full rebuild the next time media is imported.
 
 ## Duplicates
 
@@ -206,19 +188,6 @@ results show similarity, source site, title, artist and character with links bac
 - Optional: add a free SauceNAO API key in **Settings**. Without one, requests are
   anonymous and rate-limited (and some anonymous accounts are rejected by SauceNAO).
 
-## Danbooru-compatible API
-
-A read-only, Danbooru v1-shaped JSON API lets Danbooru-style tools browse your archive:
-
-- `GET /danbooru/v1/posts.json?tags=...&limit=...&page=...` — list posts. The `tags`
-  parameter takes the same search syntax (`char:...`, `-exclude`, plain words, …).
-- `GET /danbooru/v1/posts/<id>.json` — a single post. Ids are stable numeric values
-  derived from each item.
-
-Posts carry `id`, a space-separated `tags` string, `rating` (s/q/e), `source`,
-`file_url` (served from `/media/…`) and `file` dimensions/size. Nothing is ever written
-through these endpoints.
-
 ## Storage, backups & exports
 
 - **Automatic backups** — on every save a JSON snapshot is written to `data/backups`
@@ -240,7 +209,6 @@ through these endpoints.
 - Cached thumbnails for images, and for videos when ffmpeg is available
 - Exact + near-duplicate detection with dHash fingerprints
 - SauceNAO reverse-image search ("Find source")
-- Read-only Danbooru-compatible API for interop
 - Automatic rolling backups plus manual backup / JSON / CSV export
 
 ## Configuration
@@ -264,11 +232,6 @@ In **Settings** you can change:
   Automatic rolling backups in `data/backups` protect it, and you can download a backup
   or export JSON/CSV manually from Settings.
 - Changing the folder template does not move existing files until you click *Reorganize*.
-
-## Port
-
-Default port is 8787. Override with the `PORT` environment variable
-(e.g. `set PORT=9000` before running `mobilis.exe --server`).
 
 ## License
 

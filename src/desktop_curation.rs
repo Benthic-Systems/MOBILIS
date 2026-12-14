@@ -1,10 +1,9 @@
 //! Data layer for editing collections and wiki entries from the native window.
 //!
 //! Everything here mutates the in-memory [`Db`] only: no filesystem access and
-//! no calls to `store::save_data`. The caller owns persistence. The behaviour
-//! mirrors the browser routes in `routes_misc` (collections at L2102-2134 /
-//! L2136-2148, wiki at L2052-2097), including the JS string semantics from
-//! `jsutil` so records stay byte-compatible with the JSON/SQLite backends.
+//! no persistence. The caller saves afterwards. The behaviour mirrors the old
+//! browser routes for collections and wiki, including the JS string semantics
+//! from `jsutil` so records stay byte-compatible with the JSON/SQLite backends.
 
 use serde_json::{json, Map};
 

@@ -141,9 +141,8 @@ impl SettingsDraft {
 ///
 /// Thin wrapper around [`store::save_config`] (atomic write, 2-space pretty
 /// JSON). This only touches the config file: it does not rotate backups, write
-/// archive data, or update the in-memory `Db`. The caller should apply the
-/// config to state and call `AppState::mark_config_dirty` itself when saving
-/// through the normal data path.
+/// archive data, or update the in-memory `Db`. The caller applies the config
+/// to its `Db` and saves it through the normal data path.
 pub fn save(config: &Config) -> Result<(), String> {
     store::save_config(config)
 }

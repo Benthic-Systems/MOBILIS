@@ -1,3 +1,5 @@
+> **HISTORICAL -- server mode and this HTTP API were removed on 2026-12-14. Kept as a record of the pre-removal surface; the app is now a native-only Rust window.**
+
 # Rust backend HTTP API (`mobilis.exe`)
 
 > **Status:** this is the 2026-12-13 black-box probe of the pre-UI binary, kept as a

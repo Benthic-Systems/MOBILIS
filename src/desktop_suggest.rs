@@ -4,8 +4,8 @@
 //!
 //! All candidates come from the in-memory [`Db`] the caller already loaded;
 //! nothing is read from disk or fetched over HTTP here. Categories are derived
-//! with the same `search::category_context` / `search::tag_category` helpers the
-//! axum backend uses, so the badges shown by the native UI match the browser.
+//! with the same `search::category_context` / `search::tag_category` helpers
+//! used throughout the backend, so the badges stay consistent.
 
 use std::collections::{HashMap, HashSet};
 

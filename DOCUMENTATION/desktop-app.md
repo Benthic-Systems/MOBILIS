@@ -1,190 +1,167 @@
-# MOBILIS native desktop app
+# MOBILIS desktop app
 
-A focused guide to the native egui/eframe window. It is the **same `mobilis.exe`**
-as the browser/server mode, opened by double-clicking `mobilis.exe` (no flag
-required); there is no second binary, no HTTP client and no duplicated data model.
-`src/desktop_ui.rs` is a thin view
-over the real backend modules: `store::load_state`, `router::Query`,
-`search::filter_items`, `models::Item` and `paths::thumb_dir`.
+MOBILIS is a native-only, all-Rust application. `mobilis.exe` is the whole app:
+double-click it, and one egui/eframe window opens. Browsing, search, import,
+editing and settings all happen in that window. There are no modes and no
+command-line flags.
 
-For the browser/server mode, the full feature docs and search syntax are in
-`README.md`; the HTTP route table is in
-[rust-backend-api.md](rust-backend-api.md).
+For solutions to common problems, see [Troubleshooting](troubleshooting.md).
 
 ## Launching
 
-- Double-click **`mobilis.exe`** (or run **`start-desktop.bat`**) and the native
-  window opens. Release builds are windowed-subsystem, so no console window is
-  created at all; server mode re-attaches to the console of the cmd window that
-  `start.bat` opens.
-- `--desktop` / `--gui` are still accepted for compatibility, but they are no
-  longer needed. Build once with `cargo build --release`
-  (`target\release\mobilis.exe`); `eframe`/`egui` are already in `Cargo.toml`.
-- Server mode is now explicit: **`mobilis.exe --server`** (what `start.bat`
-  passes) keeps the axum/browser behavior. `src/main.rs` checks for `--server`
-  **before** calling `run()`, so desktop mode never starts axum, never binds a
-  port, ignores `PORT`, prints no server banner, and does **not** run the ffmpeg
-  detection or `store::backfill_dimensions` that server startup does. `public/`
-  is not needed. (The `#[tokio::main]` runtime is created, but the GUI uses only
-  blocking/synchronous `store` helpers.)
-- `eframe::run_native` opens a window titled **MOBILIS**, default 1500 × 940
-  logical points (minimum 900 × 600), and `DesktopApp::new()` loads the archive
-  with `store::load_state()`: creates `data/`, `data/wiki-images`, `data/thumbs`,
-  `data/phash`, reads (or creates) `config.json`, loads `data/archive.json` or
-  `data/archive.db` per `config.backend` (migrating from the other store if the
-  active one is empty), and creates the resolved archive root. The status line
-  then reads `Loaded N items`.
-- **Paths resolve from an app root discovered by walking up from the exe.**
-  `paths::root()` starts at the executable's directory (not the working directory)
-  and walks up to the nearest ancestor containing `config.json` or
-  `public/index.html`, so `config.json`, `data/...` and the default `archive/`
-  root resolve to that app root. A fresh build in `target\release\` therefore
-  resolves to the repository root (e.g. `C:\MOBILIS`), not an empty archive; if
-  no ancestor looks like an app root, the exe's own directory is the fallback.
-  Keeping `mobilis.exe` at the app root beside `config.json` and `data/` remains
+- Double-click **`mobilis.exe`**. Release builds use the Windows windowed
+  subsystem, so no console window appears.
+- After `cargo build --release` the executable is at
+  `target\release\mobilis.exe`. Keeping it beside `config.json` and `data/` is
   the simplest layout.
+- On startup the app creates `data/`, `data/wiki-images`, `data/thumbs` and
+  `data/phash`, reads (or creates) `config.json`, loads the configured archive
+  (`data/archive.json` or `data/archive.db`), and shows `Loaded N items` in the
+  status line. It then opens a resizable window titled **MOBILIS**.
 
-## What's in the window
+### Where paths come from
 
-The window mirrors the browser dashboard's layout and palette: a 250-point
-sidebar, a top bar with search + toolbar, active-filter chips, a card grid (or
-list), and a right-hand details panel.
+Paths resolve from an **app root** discovered by walking up from the executable
+to the nearest folder that looks like an install (it contains `config.json`);
+if no ancestor matches, the executable's own folder is used. A freshly built
+binary in `target\release\` therefore still resolves to the project root rather
+than an empty archive.
+
+## The window
 
 | Region | Contents |
 |---|---|
-| Left sidebar | Brand block (**✦ MOBILIS**, "tag-first, local-only"); browser nav rows **All media / Favorites / Images / Videos / Wiki** with live counts; then **Collections**, **Series / Copyright**, **Characters**, **Artists** and **General tags** filter lists with occurrence counts; footer **Duplicates** and **Settings** buttons plus the resolved archive folder. In the Wiki view the sidebar shows the wiki index (name, type, aliases, notes) and the selected entry's details/image instead. |
-| Top bar, first line | Search box (hint `char:sailor_moon artist:yume -rating:e "blue dress"`), a clear **×** button, **⟳ Rescan**, and the keyboard-shortcut hint. |
-| Top bar, toolbar line | Page title (`All media`, `Favorites`, `Images`, `Videos`, `Wiki · name`, or the collection name), `N items`, and on the right: star filter, content-rating filter, sort combo and the grid/list toggle. |
-| Active filters | Removable chips for every sidebar/quick filter (series, artist, collection, wiki, tag, favorite, rating, content, type, stars), like the browser's `.active-filters`. |
-| Center | Scrollable card grid (190-point cards: thumbnail, favorite/video/rating badges, title, artist • series, up to three mini tags, stars, quick-favorite) or a compact list view. Empty results show a centered empty state. |
-| Right details panel | Selected item's full-size image preview (videos show a note), title and file line; content-rating pills; clickable 5-star rating + numeric field; Favorite checkbox; Title/Artist/Fandom fields; comma-separated tag editor with live colored category chips; Note; Source URL/Handle/Author/Text/Path; the stored file path; the item id; **Show in folder**, **Open** (default app) and a primary **Save** button. The **×** in the header closes it. |
-| Windows | **Add media** (drag & drop, folder scan, metadata defaults), **Settings** (editable archive root/template/defaults/duplicate handling/backend/SauceNAO key), **Duplicates** (exact and near groups from `media::find_duplicate_groups`; click a name to select it). |
+| Left sidebar | Brand block (**✦ MOBILIS**, "tag-first, local-only"); nav rows **All media / Favorites / Images / Videos / Wiki** with live counts; filter lists for **Collections**, **Series / Copyright**, **Characters**, **Artists** and **General tags** with occurrence counts; footer buttons **Duplicates**, **Files**, **Settings** and the resolved archive folder. In the Wiki view the sidebar shows the wiki index (name, type, aliases, notes) and the selected entry's details/image instead. |
+| Top bar | Search box (hint `char:sailor_moon artist:yume -rating:e "blue dress"`), a clear **×**, **+ Add media**, **Link**, **URL**, **⟳ Rescan** and the keyboard-shortcut hint. A second line shows the page title (`All media`, `Favorites`, `Images`, `Videos`, `Wiki · name`, or a collection name), `N items`, the star filter, content-rating filter, sort combo and the grid/list toggle. |
+| Active filters | Removable chips for every sidebar/quick filter (series, artist, collection, wiki, tag, favorite, rating, content, type, stars). |
+| Center | Scrollable card grid (thumbnail, favorite/video/rating badges, title, artist • series, up to three mini tags, stars, quick-favorite) or a compact list view. Empty results show a centered empty state. |
+| Right details panel | Selected item's full-size image preview (videos show a still frame), title and file line; content-rating pills; clickable 5-star rating + numeric field; Favorite checkbox; Title/Artist/Fandom fields; comma-separated tag editor with live colored category chips; Note; Source URL/Handle/Author/Text/Path; the stored file path; the item id; **Show in folder**, **Open** (default app) and a primary **Save** button. The **×** in the header closes the panel. |
 
-## Search: how it maps to the real `search::filter_items`
+## Search
 
-`effective_query()` builds a URL-query-shaped string and feeds it to
-`Query::parse` (URLSearchParams semantics: percent-decoding, `+` → space, first
-value wins). Because `Query::parse` decodes, the free text is form-encoded with
-`url::form_urlencoded::byte_serialize`, so `%`, `&`, `=` and `+` cannot corrupt
-the query. `compute_matches()` then calls `filter_items(&self.db, &query)` — the
-same pipeline the axum server uses — and the result is **cached**: it is only
-recomputed when the query fingerprint (or the archive revision) changes, not on
-every frame.
+The search box and toolbar filters feed the search code that builds the result
+list. Results are cached: they are recomputed only when the query/filter inputs
+or the archive revision change, not on every frame.
 
-| GUI control | Query key | Handling in `filter_items` |
-|---|---|---|
-| Search box | `q` | Tokenized by `tokenize_search`; tokens are ANDed (`tokens.iter().all`) |
-| Series facet | `fandom` | Exact `item.fandom` match (wiki alias expansion via `search_names`) |
-| Artist facet | `artist` | Exact `item.artist` match (same alias expansion) |
-| Collection | `collection` | Collection id membership |
-| Character / general tag | `q` (`char:` / `tag:` token) | Tag-category match / any-tag match |
-| Favorites / Images / Videos | `q` (`fav:yes`, `type:image`, `type:video`) | Same tokens as the browser's quick views |
-| Content rating | `contentRating` | Exact content rating |
-| Star filter | `minRating` | Minimum star rating |
-| Sort combo | `sort` | Stable sort at the tail of `filter_items` |
+| Control | Behavior |
+|---|---|
+| Search box | Free text and `key:value` tokens; tokens are ANDed together |
+| Series facet | Matches the item's fandom (wiki aliases expand) |
+| Artist facet | Matches the item's artist (wiki aliases expand) |
+| Collection | Items belonging to the chosen collection |
+| Character / general tag | Tag-category / any-tag match via tokens in the search box |
+| Favorites / Images / Videos | Quick views expressed as `fav:yes`, `type:image`, `type:video` |
+| Content rating | Exact content-rating match |
+| Star filter | Minimum star rating |
+| Sort combo | Sorts the results (see below) |
 
-### `q` token syntax (from `src/search.rs`)
+### `q` token syntax
 
 - Whitespace-separated; a leading `-` negates a token; keys and values are
-  lowercased; `key:value` is recognized only when the colon is not at position 0,
-  otherwise the token is free text.
-- **Bare words** are case-insensitive substrings over title, fandom, artist, note,
-  filename, `sourceUrl`, `sourceHandle`, `sourceText` and all tags.
+  lowercased. `key:value` is recognized only when the colon is not at position
+  0; otherwise the token is free text.
+- **Bare words** are case-insensitive substrings over title, fandom, artist,
+  note, filename, `sourceUrl`, `sourceHandle`, `sourceText` and all tags.
 - Keys and aliases: `artist` / `artisttag`; `series` / `copyright` / `fandom` /
   `copy`; `char` / `character` (tag-category based); `tag` / `general` / `tags`;
   `rating` / `contentrating` with `s|safe`, `q|suggestive`, `e|explicit`;
   `fav` / `favorite` with `yes|true|1` (any other value asserts *not* favorite —
   `-fav:no` therefore means "favorites"); `collection` / `pool` (collection id
   or lowercased name); `source` / `src` / `handle` (substring of URL/handle/
-  author); `type` (exact `kind` or substring of `mime`); `after` / `since` and
-  `before` / `until` (dates `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`,
-  `YYYYMMDD`, compared with the first 10 chars of `addedAt`); `size` /
-  `filesize` / `bytes` with optional `>=`, `<=`, `=`, `>`, `<`, default `>=`,
+  author); `type` (exact kind or substring of the MIME type); `after` / `since`
+  and `before` / `until` (dates `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`,
+  `YYYYMMDD`, compared with the first 10 characters of `addedAt`); `size` /
+  `filesize` / `bytes` with optional `>=`, `<=`, `=`, `>`, `<` (default `>=`)
   and 1024-based `kb|mb|gb|tb` suffixes.
-- Values matching a wiki entry name/alias expand to that entry's name plus its
-  aliases (`search_names`). Tag categories come from `config.tagCategories`,
-  wiki entries, and the artist/series sets built by `category_context`.
+- Values matching a wiki entry name or alias expand to that entry's name plus
+  its aliases. Tag categories come from the configured tag categories, wiki
+  entries, and the artist/series context built from the archive.
 
 ### Sort modes
 
-| Label | `sort` value | Behavior |
-|---|---|---|
-| Newest | `newest` | Default branch: `addedAt` descending |
-| Oldest | `oldest` | `addedAt` ascending |
-| Title | `title` | Title (or filename fallback), locale-style comparison |
-| Rating | `rating` | `rating` descending, NaN → 0 |
-| Fandom | `fandom` | Fandom, then `addedAt` |
-| Size | `size` | File size descending |
+| Label | Behavior |
+|---|---|
+| Newest | `addedAt`, descending (the default) |
+| Oldest | `addedAt`, ascending |
+| Title | Title (or filename fallback), locale-style comparison |
+| Rating | Star rating, descending (missing ratings count as 0) |
+| Fandom | Fandom, then `addedAt` |
+| Size | File size, descending |
 
-Sorting is stable; `newest` is not a special branch, it just lands in the
-`filter_items` default, which is also newest-first.
+Sorting is stable.
 
 ## Save and Rescan
 
 **Save** applies the comma-separated tag editor to the selected item (split on
-`,`, trim, drop empties), then persists the **whole** archive:
+`,`, trim, drop empties), then writes the whole archive:
 
-1. `store::rotate_backup(items, collections, wiki)` writes a rolling JSON
-   snapshot to `data/backups/archive-YYYYMMDD-HHMMSS.json`: at most **one per
-   hour**, **newest 20 kept**, best-effort (failures never break a save). This
-   happens with either storage backend.
-2. If `config.backend == "sqlite"`: `store::sqlite_write_all(...)` — one
-   transaction, DELETE + INSERT of all rows. Otherwise
-   `store::state_payload(...)` + `store::write_json(&paths::data_file(), ...)`:
-   2-space pretty JSON written to `<file>.tmp` and **atomically renamed** over
-   `data/archive.json`.
+1. A rolling JSON snapshot is written to
+   `data/backups/archive-YYYYMMDD-HHMMSS.json` — at most **one per hour**,
+   **newest 20 kept**, best-effort so a backup failure never blocks a save.
+   This happens with either storage backend.
+2. With the SQLite backend the whole archive is written in one transaction.
+   With the JSON backend `data/archive.json` is written to a temporary file
+   and atomically renamed into place.
 
-These are the same synchronous primitives `store::save_data` uses, so the
-on-disk schema is identical. The Settings window persists `config.json`
-separately (`desktop_settings::save`). The result is `Saved N items` or
-`Could not save archive: …` in the top bar. Note that Save writes only
-metadata — no media files are moved, deleted or rewritten.
+Settings are saved separately with **Save settings** in the Settings window.
+The status line shows `Saved N items` or `Could not save archive: …`. Save only
+writes metadata — it never moves, deletes or rewrites media files.
 
-**Rescan** calls `store::load_state()` again (re-reading config + archive),
-prunes cached textures for ids no longer present, clears the selection if it is
-gone, and reports `Rescanned: N items`. **Anything edited in the details panel
-but not Saved is discarded.** Textures for items that remain are reused, so a
-thumbnail file regenerated on disk is not re-decoded until the window restarts.
+**Rescan** reloads the config and archive, prunes cached textures for ids that
+are gone, clears the selection if it disappeared, and reports
+`Rescanned: N items`. **Anything edited in the details panel but not Saved is
+discarded.** Textures for items that remain are reused, so a thumbnail replaced
+on disk is not decoded again until the window restarts.
 
-## Where thumbnails come from
+## Thumbnails
 
-`load_thumbnail` reads `<paths::thumb_dir()>/<id>.jpg`, i.e.
-`<app root>/data/thumbs/<item id>.jpg`. Those JPEGs are produced by the **server**
-on import (`media::queue_thumbs` / `write_image_thumb`, ffmpeg frame extraction
-for videos) or on the first `/thumb/<id>` request, or by the thumbnail scripts —
-see `README.md` → *Thumbnails & video previews* and
-[rust-backend-api.md](rust-backend-api.md) §4.3. The GUI **only decodes cached
-files**; it does not generate them, does not probe for ffmpeg, and does not call
-`/thumb/<id>`. (The comments in `src/desktop_ui.rs` say
-`<archive root>/data/thumbs/<id>.jpg`, but `paths::thumb_dir()` is actually
-app-root-relative.)
+The app generates **image thumbnails on import**, writing a JPEG to
+`data/thumbs/<item id>.jpg`, so newly added images appear in the grid right
+away. Video items use a still frame; when one is not cached, the app extracts a
+frame with ffmpeg on demand (Unverified: confirm this path after the current
+refactor). Cached JPEGs are decoded into GPU textures once per id and reused.
+A missing or undecodable file shows a **No thumbnail** placeholder with the
+short id.
 
-Decoding uses `image::load_from_memory(...).to_rgba8()` → `egui::ColorImage` →
-`ctx.load_texture("thumb/<id>", ..., LINEAR)`; results are cached once per id in
-`HashMap<String, Option<TextureHandle>>`. The `image` crate is built with
-jpeg/png/gif/bmp/tiff (no WebP/AVIF), which is fine because cached thumbs are
-always JPEG. A missing or undecodable file gives the `No thumbnail` + short-id
-placeholder button, including for formats the server could not thumbnail.
-Deleting `data/thumbs` forces a rebuild in server mode.
+If you delete `data/thumbs`, the cached thumbnails are gone. Rescan does **not**
+rebuild them for items already in the archive — they come back only for newly
+imported items. To restore an existing image's thumbnail, re-import the media
+(note that duplicate handling may skip an exact re-import — Unverified). For a
+video, requesting its preview can extract a fresh frame (Unverified).
 
 ## Data safety
 
-- **Do not run the GUI and the server at the same time.** Both call
-  `load_state()` at startup and both write `data/archive.json` /
-  `data/archive.db`; there is no cross-process file lock, so last-writer-wins can
-  silently lose edits. Close the minimized server window before launching the
-  desktop app, and vice versa.
-- The native GUI's bulk delete removes metadata records only: files on disk are
-  always kept, like the browser's default `DELETE /api/items/{id}` without
-  `deleteFile`. Save and Rescan never touch media files.
-- Unsaved detail edits are lost on Rescan or window close; Save on explicit user
-  action. Every Save invokes the rolling backup rotation (hourly gap, 20 kept)
-  into `data/backups` before writing metadata.
+- The app is the only writer of the archive while it is open. Run one copy at a
+  time: there is no cross-process lock, so two instances writing the same
+  archive would be last-writer-wins.
+- Bulk delete removes metadata records only; files on disk are always kept.
+  Save and Rescan never touch media files.
+- Unsaved detail edits are lost on Rescan or when the window closes — press
+  **Save** to keep them. Every Save first writes a rolling backup into
+  `data/backups` (hourly gap, newest 20 kept).
+
+## Other windows
+
+- **Add media** — drag files or folders in, or scan a folder. Set metadata
+  defaults before files are copied into the archive; originals stay put.
+  Image thumbnails are generated during import.
+- **Link** — paste a Twitter/X (or other) URL to fetch a preview, pick media
+  and fill metadata before importing.
+- **URL** — download from a gallery/video URL with `gallery-dl` or `yt-dlp` if
+  they are on `PATH`.
+- **Files** — reorganize and bulk-rename archived files.
+- **Duplicates** — exact and near-duplicate groups; click a name to select the
+  item.
+- **Settings** — archive root, path template, metadata defaults, duplicate
+  handling, storage backend, SauceNAO key, and backup/export/import tools
+  (rolling backup list with restore, Export JSON/CSV, Import metadata).
+  Changing the storage backend migrates the whole archive on Save and requires
+  a restart.
 
 ## Internal vocabulary
 
-Project docs use these names for the app's concepts; the window itself currently
-uses plain labels (Browse, Search, Details).
+Project docs use these names for the app's concepts; the window itself uses
+plain labels (Browse, Search, Details).
 
 | Term | Means |
 |---|---|
@@ -196,34 +173,25 @@ uses plain labels (Browse, Search, Details).
 
 ## Performance
 
-The window is a native Rust loop with no HTTP and no browser, and the hot paths
-are cached:
+The hot paths are cached:
 
-- **Result list** (`matches`) is recomputed only when a fingerprint of the query
-  inputs (search text, facets, collection, wiki scope, quick filters, sort,
-  archive revision) changes. Typing in the search box re-runs the backend
-  pipeline once per change; scrolling and hovering do not.
+- **Results** are recomputed only when a fingerprint of the inputs (search
+  text, facets, collection, wiki scope, quick filters, sort, archive revision)
+  changes. Typing re-runs the search once per change; scrolling and hovering do
+  not.
 - **Facets** (series, artists, character/general tags, collections, wiki rows,
   tag categories and nav counts) are rebuilt only when the archive changes
   (load, Rescan, Save), not per frame.
 - **Thumbnails and wiki images** are decoded once per id into GPU textures and
   reused; the caches are pruned on Rescan.
-- The grid takes the cached list out for the frame (`std::mem::take`) and puts
-  it back, so rendering can mutate the selected item without cloning every
-  record.
 
-## Feature parity (browser UI only — future work)
+## Still to do
 
-The native window can browse, facet-filter, search, sort, switch grid/list,
-edit the selected item's fields, Save, Rescan, show a file in Explorer, inspect
-duplicates, import media (drag & drop or folder scan), import from a Link
-(Twitter/X or any URL: fetch a preview, pick media, fill metadata), edit
-settings, run bulk actions, manage collections and edit wiki entries, preview
-full-size images, and run a SauceNAO "Find source" search. Network work (link
-resolution, media downloads and SauceNAO) runs on main's Tokio runtime from a
-background channel, so the window never blocks. The following browser/server
-features are **not yet** in the native GUI:
-
-- [ ] **Video playback** — video items show a still frame (ffmpeg) or a placeholder; motion/audio playback opens in the OS player
-- [ ] **Danbooru API** — the read-only `/danbooru/v1/posts.json` HTTP API exists
-      only in server mode; desktop mode opens no port
+- [ ] **In-app video playback** — videos currently show a still frame; motion
+      and audio play in the OS player via **Open**.
+- [ ] **Suggestion and tag-editor UI polish** — search and tag suggestions
+      work, but their presentation and interaction could be improved
+      (Unverified whether this is planned).
+- [ ] **Perceptual hashes for newly imported items** — imports currently keep
+      no phash, so near-duplicate grouping may not cover them (Unverified
+      after the current refactor).

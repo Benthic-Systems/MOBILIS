@@ -1,6 +1,6 @@
 //! Persistence layer: JSON file + SQLite backends, atomic writes, rolling
 //! backups and config load/save — ports of the store section of server.js
-//! (L82-308) plus backfillDimensions (L199-214).
+//! (L82-308).
 
 use std::fs;
 use std::io::Write;
@@ -18,7 +18,7 @@ use crate::paths::{
     backup_dir, config_file, data_dir, data_file, db_file, from_stored_path, phash_dir,
     resolve_archive_root, thumb_dir, wiki_image_dir,
 };
-use crate::state::{AppState, Db};
+use crate::state::Db;
 
 const BACKUP_KEEP: usize = 20;
 const BACKUP_MIN_GAP_MS: i64 = 60 * 60 * 1000;
@@ -256,8 +256,8 @@ pub fn open_database() -> Result<Connection, String> {
     let conn = Connection::open(&path).map_err(|e| e.to_string())?;
     // Each save opens a fresh connection and replaces every row. WAL lets a
     // reader proceed while a writer is active, and the busy timeout absorbs
-    // short contention from concurrent axum handlers / background saves
-    // instead of failing the whole save with SQLITE_BUSY.
+    // short contention from concurrent writers instead of failing the whole
+    // save with SQLITE_BUSY.
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
     // WAL is best-effort: a filesystem that cannot support it (e.g. a network
@@ -439,74 +439,10 @@ pub fn load_state() -> Result<Db, String> {
     Ok(db)
 }
 
-/// saveData from server.js L186-191: rotate a backup, write the active
-/// backend, then flush pending config changes.
-pub async fn save_data(state: &AppState) -> Result<(), String> {
-    // One whole-archive save at a time: snapshot and write under the lock, so
-    // an older snapshot can never land after a newer one.
-    let _guard = save_lock().lock().await;
-    let (items, collections, wiki, backend) = {
-        let db = state.db.read().await;
-        (
-            db.items.clone(),
-            db.collections.clone(),
-            db.wiki.clone(),
-            db.config.backend.clone(),
-        )
-    };
-    rotate_backup(&items, &collections, &wiki);
-    if backend == "sqlite" {
-        sqlite_write_all(&items, &collections, &wiki)?;
-    } else {
-        let payload = state_payload(&items, &collections, &wiki);
-        write_json(&data_file(), &payload).map_err(|e| e.to_string())?;
-    }
-    if state.config_dirty() {
-        let config = { state.db.read().await.config.clone() };
-        save_config(&config)?;
-        state.mark_config_clean();
-    }
-    Ok(())
-}
-
 /// saveConfig from server.js L192.
 pub fn save_config(config: &Config) -> Result<(), String> {
     let value = serde_json::to_value(config).map_err(|e| e.to_string())?;
     write_json(&config_file(), &value).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// backfillDimensions from server.js L199-214: header-only width/height
-/// repair for image items archived before dimensions were captured.
-pub async fn backfill_dimensions(state: &AppState) -> Result<(), String> {
-    let changed = {
-        let mut db = state.db.write().await;
-        let root = resolve_archive_root(&db.config);
-        let mut changed = false;
-        for item in db.items.iter_mut() {
-            if item.kind != "image" || (item.width > 0 && item.height > 0) {
-                continue;
-            }
-            let abs = match from_stored_path(&root, &item.path) {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-            if !abs.exists() {
-                continue;
-            }
-            if let Some((w, h)) = crate::normalize::image_dimensions(&abs) {
-                if w > 0 && h > 0 {
-                    item.width = w;
-                    item.height = h;
-                    changed = true;
-                }
-            }
-        }
-        changed
-    };
-    if changed {
-        save_data(state).await?;
-    }
     Ok(())
 }
 

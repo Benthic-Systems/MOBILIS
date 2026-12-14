@@ -1,28 +1,39 @@
 # MOBILIS — Data Model & Feature Spec
 
-Implementation-ready reference for the native (egui/eframe) replacement of the browser UI.
-Everything below was derived from the files in `C:\MOBILIS` as they exist on this machine:
-`config.json`, `data/archive.json` (**snapshot as of 2026-12-13**: 137 KB; 147 items, 21 wiki
-entries, 0 collections), the six backups in `data/backups`, `public/index.html`,
-`public/app.js` (1,849 lines), `public/styles.css`,
-`server.js` (2,810 lines, since ported to Rust under `src/`), `README.md`, `DOCUMENTATION/feature-expansion-and-differentiators.md`,
-`start.bat`, `.gitignore`, plus spot-checks of
-`data/thumbs`, `data/phash`, and `D:\Archive`.
+> **Status (2026-12-14): native-only, all Rust.** Server mode (`mobilis.exe --server`), the
+> browser dashboard (`public/`), the HTTP and Danbooru-compatible APIs, and the `.bat`
+> launchers were **removed on 2026-12-14**. The native egui/eframe window — double-click
+> `mobilis.exe` — is the only mode. Therefore **section 2 (browser-UI feature list) and
+> section 3 (HTTP endpoint catalog) are historical**: they document the removed
+> browser/server build and are kept for reference only. Section 1 (data model) and
+> section 4 (paths/caches) still describe the on-disk format the native window reads and writes.
+
+This is a reference for the data model of the native (egui/eframe) app. The schemas below were
+derived from files on this machine: `config.json`, `data/archive.json` (**snapshot as of
+2026-12-13**: 137 KB; 147 items, 21 wiki entries, 0 collections), the six backups in
+`data/backups`, `README.md`, `DOCUMENTATION/feature-expansion-and-differentiators.md`,
+`.gitignore`, plus spot-checks of `data/thumbs`, `data/phash`, and `D:\Archive`. The old
+browser/server sources (`public/index.html`, `public/app.js`, `public/styles.css`, `server.js`,
+`start.bat`) were also consulted before their removal; references to them below are historical.
 
 **All item counts, hashes, field-presence counts and backup contents quoted below are a
 snapshot as of 2026-12-13**, not a live measurement; verify against the current data before
-relying on them. Thumbnails and dHash fingerprints are now generated natively in `src/media.rs`
-with the `image` crate — `scripts/make-thumbs.ps1` and `scripts/make-phash.ps1` were removed in
-`7888d2e`, and there are no transient `data/phash/<itemId>.hash` files.
+relying on them. Image thumbnails are generated natively on import, and dHash fingerprints by
+the native "Fingerprint missing images" action, in `src/media.rs` with the `image` crate —
+`scripts/make-thumbs.ps1` and `scripts/make-phash.ps1` were removed in `7888d2e`, and there are
+no transient `data/phash/<itemId>.hash` files.
 
 `mobilis.exe` is the single self-contained app binary. Double-clicking it opens the native
-window; `start.bat` launches it as a **server on port 8787** (`mobilis.exe --server`) and
-opens the browser. The Rust source for both modes lives in `src/` in this repository, so
-the native GUI reads/writes the same on-disk files directly.
+window, which reads and writes the same on-disk files directly; it opens no port and needs no
+browser. The Rust source lives in `src/` in this repository.
 
 ---
 
-## 1. Exact JSON schemas
+## 1. Exact JSON schemas (current data model)
+
+The field definitions below are the authoritative on-disk format. Endpoint names and
+`server.js` mentions in this section are **historical provenance** from the removed
+browser/server build; they do not describe current behavior.
 
 ### 1.1 `data/archive.json` (root)
 
@@ -34,7 +45,8 @@ the native GUI reads/writes the same on-disk files directly.
 }
 ```
 
-* All three arrays are always present (the loader `adoptRawState` defaults missing ones to `[]`).
+* All three arrays are always present (the loader defaults missing ones to `[]`; historically
+  `adoptRawState` in `server.js`).
 * Key order varies: the live file is `collections, items, wiki`; older backups are `items, collections, wiki`. Do not depend on order.
 * Written atomically: JSON pretty-printed with 2-space indent to `<file>.tmp`, then renamed over the original.
 * The same three arrays are stored in `data/archive.db` (SQLite) as three tables `items(id TEXT PRIMARY KEY, data TEXT)`, `collections(...)`, `wiki(...)`, one JSON blob per row — if `config.backend == "sqlite"`. Current config is `"json"`, so `archive.json` is authoritative.
@@ -42,12 +54,12 @@ the native GUI reads/writes the same on-disk files directly.
 ### 1.2 Item record (`items[]`)
 
 In the 2026-12-13 snapshot, all 25 fields below are present on all 147 items. Types are the
-on-disk JSON types (ISO date strings, not numbers). "Origin" shows where the value came from
-in `server.js` (since ported to `src/`).
+on-disk JSON types (ISO date strings, not numbers). Values are written by the native
+import/edit paths in `src/`; any `server.js` behavior mentioned here is historical.
 
 | Field | JSON type | Required / default | Meaning & limits |
 |---|---|---|---|
-| `id` | string | required; `crypto.randomUUID()` | UUID v4; stable primary key. |
+| `id` | string | required; UUID v4 | Generated in Rust (`models::new_uuid()`); historically `crypto.randomUUID()`. Stable primary key. |
 | `filename` | string | required | Basename only, sanitized (`safeSegment`, <=90 chars, Windows-illegal chars to `_`, reserved names prefixed `_`). |
 | `path` | string | required | **Relative to archive root, forward slashes only** (e.g. `Fate_Samurai Remnant/@ym_1095/HUM6jSYbUAMY6Ai.jpg`). |
 | `mime` | string | required | From extension map: `image/jpeg`, `image/png`, `image/gif`, `image/webp`, `image/bmp`, `image/avif`, `video/mp4`, `video/webm`, `video/x-matroska`, `video/quicktime`, `video/x-msvideo`, `video/x-m4v`. |
@@ -56,7 +68,7 @@ in `server.js` (since ported to `src/`).
 | `width` | integer | required; 0 fallback | Pixels; 0 for videos and unknown formats. Backfilled at startup for old images. |
 | `height` | integer | required; 0 fallback | Pixels. |
 | `hash` | string | required; `""` default | SHA-256 hex of the file bytes; used only for exact-duplicate detection. **Empty on all 147 items in the 2026-12-13 snapshot.** |
-| `phash` | string | optional; `""` until generated | 16-char lowercase hex **dHash** (64 bits). Computed natively in `src/media.rs` after import / by "Fingerprint missing images"; present on all 147 items in the 2026-12-13 snapshot. |
+| `phash` | string | optional; `""` until generated | 16-char lowercase hex **dHash** (64 bits). Computed natively in `src/media.rs` by the "Fingerprint missing images" action (historically also queued after server-mode imports); present on all 147 items in the 2026-12-13 snapshot. |
 | `sourcePath` | string | required; `""` default | Absolute original path when imported from a folder (dedup marker). |
 | `sourceUrl` | string | required; `""` default | Original post/image URL (Link, URL, metadata import). |
 | `sourceHandle` | string | required; `""` default | X/Twitter handle without `@`. |
@@ -119,9 +131,12 @@ no category prefix stored); `fandom` appears both as `Fate/Samurai Remnant` and
 }
 ```
 
-* Created by `POST /api/collections`; `PATCH /api/collections/<id>` may change only `name`/`description`.
+* Created and managed in the native Collections window; only `name`/`description` are editable.
+  (Historically these operations were `POST /api/collections` and `PATCH /api/collections/<id>`;
+  those endpoints were removed with server mode.)
 * Deleting a collection removes its id from every item's `collectionIds`; it never deletes media.
-* `GET /api/state` and `GET /api/wiki` add a computed `total` field (number of items in the collection) to a copy of each record.
+* List responses add a computed `total` field (number of items in the collection) to a copy of
+  each record; historically via `GET /api/state` / `GET /api/wiki` (removed).
 * In the 2026-12-13 snapshot, all backups and the live file have `collections: []`.
 
 ### 1.4 Wiki entry (`wiki[]`)
@@ -144,22 +159,30 @@ no category prefix stored); `fandom` appears both as `Fate/Samurai Remnant` and
 }
 ```
 
-* `GET /api/state` / `GET /api/wiki` add computed `total` (number of items whose artist, fandom or tags match the entry **or any alias**). `GET /api/wiki/<id>` additionally returns `items` (full item records).
+* List responses add computed `total` (number of items whose artist, fandom or tags match the
+  entry **or any alias**); a single-entry view also returns the matching `items` (full item
+  records). Historically these were `GET /api/wiki` / `GET /api/wiki/<id>` / `GET /api/state`
+  (endpoints removed with server mode).
 * Matching key (`wikiKey`): lowercase, trim, strip one leading `@`, collapse whitespace to `_`. So `usagi`, `@Usagi`, `Usagi Sailor` are distinct except for the `@`/case/underscore normalization.
 * Renaming a wiki entry rewrites matching `artist`, `fandom`, tags, `config.tagCategories` keys and other entries' `implications` across the archive.
 * Stubs are auto-created on import for artist/fandom/tags except `unknown` and `unsorted`; Link import also stores handle/author as aliases and the source URL as a labelled link.
-* **The server contains wiki-image helper functions (`writeWikiImage`, `wikiImageFromUrl`, `refreshWikiAvatar`, `clearWikiImage`, `autoFillWikiImages`) but no HTTP endpoint calls them.** `data/wiki-images/` existed and was empty in the 2026-12-13 snapshot; do not build UI around them.
+* **Wiki images are not editable.** Historically the Node server contained helper functions
+  (`writeWikiImage`, `wikiImageFromUrl`, `refreshWikiAvatar`, `clearWikiImage`,
+  `autoFillWikiImages`) but no HTTP endpoint called them; those helpers are not surfaced in the
+  native window. `data/wiki-images/` existed and was empty in the 2026-12-13 snapshot; do not
+  build UI around these fields.
 
 > The persisted wiki type is `copyright` (one of `artist`, `copyright`, `character`,
-> `general` — `src/models.rs:17-18`); the browser UI labels it **Series**
-> (`public/app.js:13`). README's older "artist, series, character or general" wording
-> means `copyright`, not a stored `series` token.
+> `general` — `src/models.rs:17-18`); the UI labels it **Series**. README's older
+> "artist, series, character or general" wording means `copyright`, not a stored `series` token.
 
 ### 1.5 Root `config.json`
 
 File lives at the **app root** (`C:\MOBILIS\config.json`), not under `data/`, and is gitignored.
-`server.js` merges file contents over `DEFAULT_CONFIG`, preserving unknown keys; `PUT /api/config`
-spreads the request body over the current config and then coerces defaults.
+The loader merges file contents over `DEFAULT_CONFIG`, preserving unknown keys; the native
+Settings window writes individual fields via `desktop_settings::save`
+(`src/desktop_settings.rs`). Historically `PUT /api/config` spread the request body over the
+current config and then coerced defaults; that endpoint was removed with server mode.
 
 | Key | Type | Default (`DEFAULT_CONFIG`) | Value (2026-12-13 snapshot) | Notes |
 |---|---|---|---|---|
@@ -169,19 +192,25 @@ spreads the request body over the current config and then coerces defaults.
 | `defaultArtist` | string | `"Unknown"` | `"Unknown"` | Fallback artist. |
 | `defaultContentRating` | `"safe"`, `"suggestive"`, `"explicit"` | `"safe"` | `"safe"` | Invalid values coerced to `safe`. |
 | `duplicateHandling` | `"skip"`, `"rename"` | `"skip"` | `"skip"` | `skip` dedupes by SHA-256; anything else keeps both. |
-| `backend` | `"json"`, `"sqlite"` | `"json"` | `"json"` | `sqlite` requires Node 22.5+ `node:sqlite` in the old server. |
+| `backend` | `"json"`, `"sqlite"` | `"json"` | `"json"` | SQLite stores the same three arrays in `data/archive.db` (see 1.1); the old server needed Node 22.5+ `node:sqlite`, but the current app is all Rust. |
 | `tagCategories` | object: `{ tagName: "artist"/"copyright"/"character"/"general" }` | `{}` | `{}` | Set by Tag Manager or by typed tag prefixes. |
-| `sourceFolders` | string[] | `[]` | `[]` | Reference-only list in the **browser** Settings modal; not editable in the native window (`src/desktop_settings.rs`), where it round-trips untouched. |
+| `sourceFolders` | string[] | `[]` | `[]` | Legacy field, formerly shown in the removed browser Settings modal; not editable in the native Settings window, where it round-trips untouched (`src/desktop_settings.rs:36-43,101-102`). |
 | `saucenaoApiKey` | string | `""` | `""` | Optional reverse-image API key. |
 
-Folder-layout tokens (from `tokensFor`): `{filename}`, `{name}`, `{ext}`, `{fandom}`, `{artist}`,
+Folder-layout tokens (historically from `tokensFor`): `{filename}`, `{name}`, `{ext}`, `{fandom}`, `{artist}`,
 `{title}`, `{tag}` (first tag), `{tags}` (all joined with `-`), `{rating}`, `{contentRating}`,
 `{year}`, `{month}`, `{day}`, `{date}`, `{type}` (`Images`/`Videos`), plus `{id}` for the
 **rename-file** endpoint only. Each substituted value is sanitized with `safeSegment`.
 
 ---
 
-## 2. Feature / UI surface checklist (native UI target)
+## 2. Feature / UI surface checklist (HISTORICAL — browser UI, removed 2026-12-14)
+
+> **Historical.** This was the feature checklist for the removed browser dashboard and its
+> original native-port target. The current native window's feature set is summarized in
+> [desktop-app.md](desktop-app.md). Notes labeled "Native window" below were port notes;
+> they have been updated where a feature has since landed — notably autocomplete and tag
+> suggestions in editors, which now exist (`src/desktop_suggest.rs`, `src/desktop_ui.rs`).
 
 ### 2.1 Shell & views
 - [ ] Sidebar nav with counts: **All media**, **Favorites**, **Images**, **Videos**, **Wiki** (counts derived from stats / wiki length).
@@ -203,6 +232,11 @@ Folder-layout tokens (from `tokensFor`): `{filename}`, `{name}`, `{ext}`, `{fand
 - [ ] Query params used by the frontend: `q`, `tag`, `fandom`, `artist`, `character`, `collection`, `fav=1`, `minRating`, `kind=image|video`, `contentRating`, `sort`.
 - [ ] Sidebar filters are mutually exclusive with each other (clicking one clears the others); collection toggles off when re-clicked; chips clear one filter.
 - [ ] Search debounce 250 ms; typeahead for the search box and all tag/series/artist fields, with category label, count and alias; up/down/Enter/Tab/Esc navigation; picking a suggestion inserts `character:`, `series:`, `artist:` prefixes as appropriate. Search-box autocomplete rewrites the token to a canonical `key:value` (quoted if spaces).
+  - **Native status (2026-12-14):** the browser typeahead described here is gone with the
+    browser UI, but autocomplete **exists** in the native window: search-box suggestions
+    (`desktop_suggest::suggest_search`) and tag/series/artist editor suggestions
+    (`desktop_suggest::suggest`), with category colors and counts (`src/desktop_ui.rs`).
+    Keyboard details (Enter/Tab/Esc navigation) are Unverified natively.
 
 ### 2.3 Item detail modal
 - [ ] Full-size `<img>` or `<video controls>` from `/media/<path>`; Previous/Next buttons that walk the **currently filtered** result list.
@@ -235,46 +269,56 @@ Folder-layout tokens (from `tokensFor`): `{filename}`, `{name}`, `{ext}`, `{fand
 - [ ] "Fingerprint missing images" button (shown only when `missing > 0`) -> `POST /api/duplicates/scan`; reports scanned count.
 
 ### 2.8 Settings
-- [ ] Archive folder (text + browse), folder layout + token help, default series, default artist, default content rating, duplicate handling (skip / keep both), storage backend (JSON / SQLite, SQLite disabled when unavailable), SauceNAO API key. **Source folders (one per line) are browser-only** (`public/app.js:1616,1653`): the native Settings window deliberately excludes `sourceFolders` (and `tagCategories`) and round-trips them unchanged (`src/desktop_settings.rs:36-43,101-102`).
+- [ ] Archive folder (text + browse), folder layout + token help, default series, default artist, default content rating, duplicate handling (skip / keep both), storage backend (JSON / SQLite, SQLite disabled when unavailable), SauceNAO API key. **Source folders (one per line) were browser-only** (the browser Settings modal was removed): the native Settings window deliberately excludes `sourceFolders` (and `tagCategories`) and round-trips them unchanged (`src/desktop_settings.rs:36-43,101-102`).
 - [ ] Buttons: Tag categories, Collections, Reorganize files (confirm), Download backup, Export JSON, Export CSV, Import metadata (file picker + confirm).
 - [ ] Backup-count line from `GET /api/backups`.
 - [ ] **Save settings** sends all fields at once; reorganize is a separate explicit action.
 
 ### 2.9 Bulk operations (select mode)
 - [ ] Add Tags / Remove Tags (comma list), content-rating Apply, collection Add, Favorite, Rename (template modal with Preview/dry-run then Apply), Delete (confirm; files kept), Clear.
-- [ ] Server also supports `setRating` (star rating) though the browser UI does not expose it.
+- [ ] The old server bulk action `setRating` (star rating) was not exposed in the browser UI;
+      the native window has the equivalent (`BulkAction::SetRating` in `src/desktop_bulk.rs`).
 
 ### 2.10 Reverse image search
 
-Browser UI:
+Browser UI (removed 2026-12-14 — historical):
 - [ ] Privacy confirmation modal listing filename/size and optional "Search by original link instead (no upload)".
 - [ ] Results modal: similarity %, title, artist, source, index name, thumbnail, "Open source" link, matches-found count and remaining-search count.
 
-Native window: **Find source** opens a "Send to SauceNAO?" confirmation listing the
+Native window (current): **Find source** opens a "Send to SauceNAO?" confirmation listing the
 filename and the third-party service before anything is uploaded
 (`sauce_confirm_window` in `src/desktop_ui.rs`). The "search by original link instead"
-choice is still browser-only.
+choice existed only in the removed browser UI; it is not available natively (Unverified
+whether it will be reimplemented).
 
 ### 2.11 Keyboard shortcuts
 
-Browser UI (global, ignored while typing or with modifiers):
+Browser UI (removed 2026-12-14 — historical; global, ignored while typing or with modifiers):
 - [ ] `/` focus+select search box; `Esc` close any dialog (also closes autocomplete); in detail view left/right navigate, `F` toggle favorite, `E` show in folder, `Delete` delete.
 - [ ] In suggestion lists: up/down, `Enter`/`Tab` pick, `Esc` close.
 
-Native window (`src/desktop_ui.rs:1071-1126`, verified 2026-12-14):
+Native window (verified 2026-12-14):
 - [ ] `/` (when not typing) or Ctrl/Cmd+F focuses the search box.
 - [ ] `Esc` clears all active filters — it does **not** close a dialog.
-- [ ] J/K or the arrow keys move the grid selection. The detail-view `F`/`E`/`Delete` keys are browser-only.
+- [ ] J/K or the arrow keys move the grid selection. The detail-view `F`/`E`/`Delete` keys
+      existed only in the removed browser UI; they are not available natively.
 
-### 2.12 Not exposed in the browser UI but available in the backend
-- [ ] Danbooru-compatible read-only API (section 3.8) for interop — useful for a native client that keeps the HTTP backend.
-- [ ] `setRating` bulk action; `PUT`/`POST` both accepted on `/api/items/<id>`.
+### 2.12 Backend-only features (historical)
+- The Danbooru-compatible read-only API of section 3.8 was **removed with server mode on
+  2026-12-14**. It is not an open item and there is no port for a native client to call.
+- `setRating` is a bulk action that the browser UI never exposed; the native window has an
+  equivalent in `src/desktop_bulk.rs` (`BulkAction::SetRating`). The old `PUT`/`POST
+  /api/items/<id>` endpoints are removed.
 
 ---
 
-## 3. HTTP endpoint catalog
+## 3. HTTP endpoint catalog (HISTORICAL — removed with server mode on 2026-12-14)
 
-Conventions: all `/api/*` JSON responses use `Cache-Control: no-store`; errors are JSON
+> **Historical.** Every endpoint below belonged to the removed axum/browser build. The
+> native-only app opens no port, so these routes no longer exist — do not implement against
+> them. They are kept only as a reference for reading older data, code comments and exports.
+
+Conventions (historical): all `/api/*` JSON responses use `Cache-Control: no-store`; errors are JSON
 `{ "error": "message" }` with status 400/404/409/413/500/502. `public/app.js` wraps `fetch` in
 `api(url, options)`: it parses JSON, and throws on `!res.ok` using `error`. The one exception is
 `POST /api/import`, which is called with raw `fetch` and a binary body.
@@ -356,7 +400,7 @@ Conventions: all `/api/*` JSON responses use `Cache-Control: no-store`; errors a
 | POST | `/api/import-metadata` | JSON export file (up to 64 MB): `{items?, collections?, wiki?}` or a bare items array. Merges by id/path; adopts files that exist on disk. | `{ok, itemsAdded, itemsUpdated, itemsSkipped, collectionsAdded, collectionsUpdated, wikiAdded, wikiUpdated}`. |
 | POST | `/api/find-source` | JSON `{ id, useUrl?:boolean }` | `{ok, resultsFound, shortRemaining, longRemaining, results:[{similarity, thumbnail, index, title, artist, source, character, extUrl}]}`; 400 for videos, 502 upstream message. Uploads the image to saucenao.com unless `useUrl` with a stored `sourceUrl`. |
 
-### 3.8 Danbooru-compatible read-only API (not used by app.js)
+### 3.8 Danbooru-compatible read-only API (HISTORICAL — removed 2026-12-14; not an open item)
 
 | Method | Path | Query | Response |
 |---|---|---|---|
@@ -375,16 +419,58 @@ Conventions: all `/api/*` JSON responses use `Cache-Control: no-store`; errors a
 
 ## 4. Path, cache & data gotchas for the native client
 
-1. **Archive root.** `resolveArchiveRoot()` = absolute `config.archiveRoot` as-is, otherwise resolved relative to the app directory (`__dirname` in `server.js`; `paths::root()` in Rust — the exe-root app root). In the 2026-12-13 snapshot the configured value was `D:\Archive`, which existed and contained `Fate_Grand Order`, `Fate_Samurai Remnant`, `Unsorted`. The app creates the root at startup. Never store absolute paths in `item.path` — it is always root-relative with `/` separators.
+1. **Archive root.** An absolute `config.archiveRoot` is used as-is; a relative one is resolved
+   against the app root discovered by `paths::root()` (walking up from the exe). In the
+   2026-12-13 snapshot the configured value was `D:\Archive`, which existed and contained
+   `Fate_Grand Order`, `Fate_Samurai Remnant`, `Unsorted`. The app creates the root at startup.
+   Never store absolute paths in `item.path` — it is always root-relative with `/` separators.
+   (Historically the resolver was `resolveArchiveRoot()` in `server.js`.)
 2. **Path safety.** `fromStoredPath` converts `/` or `\` to the platform separator, resolves against root and throws if the result escapes root. `safeSegment` strips `<>:"/\|?*` and control chars, collapses whitespace, removes trailing dots, prefixes Windows device names (`con`, `nul`, `com1`, …) with `_`, and truncates to 90 chars. Collisions are avoided with `-1`, `-2` suffixes (`uniqueDestination`).
-3. **Template vs. files.** Changing `organizeTemplate` only affects new imports; existing files move on **Reorganize** (`POST /api/reorganize`) or automatically when a detail-panel **Save** changes artist/series/title. A path-box in the detail panel displays `archiveRoot\path\with\backslash` for Windows users.
-4. **Thumbnails.** `data/thumbs/<itemId>.jpg`, max 400 px on the longest side, JPEG quality 82. Generated **natively** by `src/media.rs::write_image_thumb` with the `image` crate (CatmullRom resize composited onto white); the old `scripts/make-thumbs.ps1` (Windows GDI+) was removed in `7888d2e`. Image formats supported: jpg/jpeg/png/gif/bmp/tif/tiff; **WebP/AVIF get no thumbnail**. Video thumbs require `ffmpeg` on PATH, extracted at ~1 s (fallback 0 s). Missing thumb -> HTTP 404 and the browser falls back to the original image for images, or shows a `▨` placeholder for videos. Deleting `data/thumbs` forces a rebuild **in browser/server mode**; the native GUI only decodes cached JPEGs and does not generate them. Broken items are remembered as "known bad" for the session.
-5. **Perceptual hashes.** The dHash is computed **natively** in `src/media.rs::compute_phash` with the `image` crate: resize to 9x8 grayscale, compare each pixel with its right neighbour (8 rows x 8 comparisons = 64 gradient bits), and store the result directly in `item.phash` as 16 lowercase hex digits. The old `scripts/make-phash.ps1` and transient `data/phash/<itemId>.hash` files were removed in `7888d2e` — **there are no `.hash` files**; `data/phash/` is still created for legacy compatibility but is otherwise unused. Only images with a thumb-supported extension and no existing phash are scanned. Hamming distance <=8 = near duplicate; union-find groups them. Byte-identical pairs are excluded from near groups.
+3. **Template vs. files.** Changing `organizeTemplate` only affects new imports; existing files
+   move via the native **Reorganize** action (`desktop_files::reorganize`, confirmed with a
+   dialog in `src/desktop_ui.rs`; historically `POST /api/reorganize`). Native detail-panel
+   **Save** writes metadata only — it does not move media files (see
+   [desktop-app.md](desktop-app.md) → *Save and Rescan*); the "Save moves the file" behavior was
+   browser-only and is historical. A path-box in the detail panel displays
+   `archiveRoot\path\with\backslash` for Windows users.
+4. **Thumbnails.** `data/thumbs/<itemId>.jpg`, max 400 px on the longest side, JPEG quality 82.
+   Image thumbnails are generated **natively on import** by `desktop_import.rs` calling
+   `src/media.rs::write_image_thumb` with the `image` crate (CatmullRom resize composited onto
+   white); the old `scripts/make-thumbs.ps1` (Windows GDI+) was removed in `7888d2e`. Formats
+   supported: jpg/jpeg/png/gif/bmp/tif/tiff; **WebP/AVIF get no thumbnail**. Video stills need
+   `ffmpeg` on PATH, extracted at ~1 s (fallback 0 s) by `src/desktop_video.rs`; otherwise a
+   placeholder is shown. The native grid and preview only **decode cached JPEGs**. Deleting
+   `data/thumbs` removes previews for existing items; a native bulk thumbnail-rebuild action
+   was not found (Unverified). The HTTP `/thumb/<id>` fallback, "known bad" session list and
+   "deleting `data/thumbs` forces a rebuild" behavior were browser/server-mode only.
+5. **Perceptual hashes.** The dHash is computed **natively** in `src/media.rs::compute_phash` with the `image` crate: resize to 9x8 grayscale, compare each pixel with its right neighbour (8 rows x 8 comparisons = 64 gradient bits), and store the result directly in `item.phash` as 16 lowercase hex digits. The old `scripts/make-phash.ps1` and transient `data/phash/<itemId>.hash` files were removed in `7888d2e` — **there are no `.hash` files**; `data/phash/` is still created for legacy compatibility but is otherwise unused. The native window's **Fingerprint missing images** action (`media::compute_phash_for`) scans
+images with a thumb-supported extension and no existing phash. Hamming distance <=8 = near
+duplicate; union-find groups them. Byte-identical pairs are excluded from near groups.
 6. **Exact duplicates.** `item.hash` is SHA-256 of file bytes; created at import when `duplicateHandling == "skip"`. It was **empty for every item in the 2026-12-13 snapshot of `data/archive.json`**, so exact-duplicate detection was inert for that archive even though phash works. A corrupt state file is now moved aside as `<name>.corrupt-<stamp>` on load rather than silently overwritten (`src/store.rs:86-118`).
-7. **Backups.** On every `saveData()` a snapshot of the **pre-save in-memory** `{items, collections, wiki}` is written to `data/backups/archive-YYYYMMDD-HHMMSS.json`; at most one per hour (based on filename stamp, not mtime), newest 20 kept. Backups stay JSON even when the live backend is SQLite. In the 2026-12-13 snapshot there were six backups, one of which had `wiki: []` — restoring blindly would lose wiki data.
+7. **Backups.** On every save (native Save calls `store::rotate_backup`; historically
+   `saveData()` in the server) a snapshot of the **pre-save in-memory** `{items, collections,
+   wiki}` is written to `data/backups/archive-YYYYMMDD-HHMMSS.json`; at most one per hour
+   (based on filename stamp, not mtime), newest 20 kept. Backups stay JSON even when the live
+   backend is SQLite. In the 2026-12-13 snapshot there were six backups, one of which had
+   `wiki: []` — restoring blindly would lose wiki data.
 8. **Other data directories.** In the 2026-12-13 snapshot `data/wiki-images/` was empty and unreachable from the API (dead helper code). `data/downloads/` holds temporary work dirs/logs for URL import. `data/archive.db` was present (28 KB) but unused while `backend: "json"`. `data/phash/` is still created but unused (hashes live in `item.phash`). `config.json` is at the app root and gitignored together with `data/` and `archive/`.
-9. **Dates.** `addedAt` is always an ISO UTC string from `new Date().toISOString()`. `date` is the source/post date and may be `""`; `normalizeDate` accepts ISO strings, epoch seconds/ms, `YYYYMMDD`, and Twitter's `Thu Jul 27 11:20:43 +0000 2023` format. Sorting and date search use `addedAt`, not `date`.
+9. **Dates.** `addedAt` is always an ISO UTC timestamp (historically from
+   `new Date().toISOString()`; generated in Rust now). `date` is the source/post date and may
+   be `""`; `normalizeDate` accepts ISO strings, epoch seconds/ms, `YYYYMMDD`, and Twitter's
+   `Thu Jul 27 11:20:43 +0000 2023` format. Sorting and date search use `addedAt`, not `date`.
 10. **Tag identity is loose.** `wikiKey` lowercases, strips one leading `@` and converts whitespace to `_`. Search and alias resolution use that key; therefore series names differing only by `_` vs `/` (e.g. `Fate/Samurai Remnant` vs `Fate_Samurai Remnant`) are **not** considered equal. Tag category comes from `config.tagCategories[tag]`, then the wiki entry type, then membership in known artists/fandoms, else `general`.
 11. **Wiki images are unavailable.** The wiki record's `image`/`imageSource`/`avatarUrl` fields exist and appear in API objects, but no endpoint can set them; all 21 entries had empty values in the 2026-12-13 snapshot. Do not promise avatar/artwork editing in the port unless you implement it natively.
-12. **SQLite portability.** If you choose to read `data/archive.db` directly, its schema is `items`/`collections`/`wiki` (`id TEXT PRIMARY KEY, data TEXT NOT NULL`) with whole JSON records in `data`; no migrations needed. Switching backend copies current data across, and automatic backups remain JSON.
-13. **Server shape.** `start.bat` runs `mobilis.exe --server` minimized as an HTTP server on 8787 (`PORT` override). The Rust source is in `src/` (axum; `serve.rs` + `routes_misc.rs`) and the native GUI is `src/desktop_ui.rs`, so the GUI reimplements nothing: it uses the same `store`, `search` and `paths` modules as the server. Either way, preserve `config.json`, `data/archive.json`, `data/thumbs`, `data/phash` (legacy directory; hashes live in `item.phash`) and `data/backups`. Note that current builds resolve the app root by walking up from the exe to the nearest ancestor with `config.json` or `public/index.html` (`src/paths.rs:12-44`), and the server binds `127.0.0.1` by default (`MOBILIS_HOST` overrides; see `rust-backend-api.md` §9 in this directory).
+12. **SQLite portability.** If you choose to read `data/archive.db` directly, its schema is
+    `items`/`collections`/`wiki` (`id TEXT PRIMARY KEY, data TEXT NOT NULL`) with whole JSON
+    records in `data`; no migrations needed. Switching backend historically copied current data
+    across (Unverified for the native Settings path), and automatic backups remain JSON.
+13. **Historical — server mode (removed 2026-12-14).** `start.bat` used to run
+    `mobilis.exe --server` minimized as an HTTP server on 8787 (`PORT` override, `127.0.0.1`
+    bind by default, `MOBILIS_HOST` override); the axum routes lived in `src/serve.rs` /
+    `src/router.rs` / `src/routes_misc.rs`. The `.bat` launchers, `public/` and that server path
+    were removed with the native-only decision; the native window opens no port. The data model
+    is shared, so preserve `config.json`, `data/archive.json`, `data/thumbs`, `data/phash`
+    (legacy directory; hashes live in `item.phash`) and `data/backups` regardless. App-root
+    resolution walks up from the exe to the nearest ancestor with `config.json` (the old
+    `public/index.html` fallback is historical; `src/paths.rs`). See
+    [rust-backend-api.md](rust-backend-api.md) §9 for the historical server configuration.

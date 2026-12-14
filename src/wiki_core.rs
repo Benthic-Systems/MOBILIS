@@ -1,7 +1,7 @@
 //! Pure wiki-domain helpers — ports of the wiki functions in server.js
 //! (L572-700, L735-744, L785-808). Everything here works on the in-memory
-//! `Db` and never touches the filesystem (wiki image files are handled by
-//! `wiki_images`).
+//! `Db` and only resolves paths for wiki images; the files themselves are
+//! managed by the desktop import/backup code.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::jsutil::{js_bool, js_slice, js_to_string};
 use crate::models::{new_uuid, Item, WikiEntry, WikiLink, WIKI_TYPES};
-use crate::paths::{js_extname, wiki_image_dir};
+use crate::paths::wiki_image_dir;
 use crate::state::Db;
 
 /// wikiKey from server.js L572-574: trim, lowercase, drop one leading @,
@@ -107,29 +107,6 @@ pub fn wiki_related_items(db: &Db, entry: &WikiEntry) -> Vec<Item> {
         .filter(|item| item_matches_names(item, &names))
         .cloned()
         .collect()
-}
-
-/// pickWikiArtwork from server.js L674-678: newest image by
-/// `date || addedAt` (ISO strings collate identically to localeCompare).
-pub fn pick_wiki_artwork(db: &Db, entry: &WikiEntry) -> Option<Item> {
-    let mut candidates: Vec<Item> = wiki_related_items(db, entry)
-        .into_iter()
-        .filter(|item| item.kind == "image" && !item.path.is_empty())
-        .collect();
-    candidates.sort_by(|a, b| {
-        let da = if a.date.is_empty() {
-            a.addedAt.as_str()
-        } else {
-            a.date.as_str()
-        };
-        let dbb = if b.date.is_empty() {
-            b.addedAt.as_str()
-        } else {
-            b.date.as_str()
-        };
-        dbb.cmp(da)
-    });
-    candidates.into_iter().next()
 }
 
 fn is_http_url(value: &str) -> bool {
@@ -397,86 +374,6 @@ pub fn wiki_image_file(entry: &WikiEntry) -> Option<PathBuf> {
         Some(wiki_image_dir().join(name))
     } else {
         None
-    }
-}
-
-/// imageExtFrom from server.js L687-700.
-pub fn image_ext_from(url: &str, mime: Option<&str>) -> &'static str {
-    if let Some(mime) = mime {
-        let by_mime = match mime {
-            "image/jpeg" => ".jpg",
-            "image/png" => ".png",
-            "image/gif" => ".gif",
-            "image/webp" => ".webp",
-            "image/avif" => ".avif",
-            "image/bmp" => ".bmp",
-            _ => "",
-        };
-        if !by_mime.is_empty() {
-            return by_mime;
-        }
-    }
-    if let Ok(parsed) = url::Url::parse(url) {
-        let ext = js_extname(parsed.path()).to_lowercase();
-        match ext.as_str() {
-            ".jpg" | ".jpeg" => return ".jpg",
-            ".png" => return ".png",
-            ".gif" => return ".gif",
-            ".webp" => return ".webp",
-            ".avif" => return ".avif",
-            ".bmp" => return ".bmp",
-            _ => {}
-        }
-    }
-    ".jpg"
-}
-
-/// Removes `_normal`, `_bigger`, `_mini` or `_<w>x<h>` sitting immediately
-/// before a final `[A-Za-z0-9]+` extension (server.js L740's lookahead).
-fn strip_avatar_variant(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let Some(dot) = bytes.iter().rposition(|b| *b == b'.') else {
-        return path.to_string();
-    };
-    let ext = &path[dot + 1..];
-    if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return path.to_string();
-    }
-    let stem = &path[..dot];
-    let stem_lower = stem.to_lowercase();
-    for keyword in ["_normal", "_bigger", "_mini"] {
-        if stem_lower.ends_with(keyword) {
-            let cut = stem.len() - keyword.len();
-            return format!("{}{}", &stem[..cut], &path[dot..]);
-        }
-    }
-    if let Some(us) = stem.rfind('_') {
-        let tail = &stem[us + 1..];
-        if let Some(x) = tail.find('x') {
-            let (a, b) = (&tail[..x], &tail[x + 1..]);
-            if !a.is_empty()
-                && a.bytes().all(|c| c.is_ascii_digit())
-                && !b.is_empty()
-                && b.bytes().all(|c| c.is_ascii_digit())
-            {
-                return format!("{}{}", &stem[..us], &path[dot..]);
-            }
-        }
-    }
-    path.to_string()
-}
-
-/// profileImageUrl from server.js L735-744.
-pub fn profile_image_url(raw: &str) -> String {
-    match url::Url::parse(raw) {
-        Ok(mut parsed) => {
-            if parsed.host_str() == Some("pbs.twimg.com") {
-                let new_path = strip_avatar_variant(parsed.path());
-                parsed.set_path(&new_path);
-            }
-            parsed.to_string()
-        }
-        Err(_) => raw.to_string(),
     }
 }
 

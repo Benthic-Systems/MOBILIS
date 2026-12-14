@@ -1,7 +1,6 @@
 //! Data layer for the native window's bulk mode.
 //!
-//! Mirrors the semantics of the `/api/bulk` button handlers in `public/app.js`
-//! and their Rust port in `routes_misc.rs`. Only in-memory `Db` records are
+//! Mirrors the semantics of the old browser bulk actions. Only in-memory `Db` records are
 //! touched: deleting an entry never removes a file from disk, and this module
 //! never saves — the caller decides when to persist the result.
 

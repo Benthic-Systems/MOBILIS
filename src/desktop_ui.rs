@@ -1,9 +1,9 @@
 //! Native desktop GUI for MOBILIS (egui / eframe).
 //!
-//! This module is launched from `main()` with `--desktop` (or `--gui`). It is
-//! deliberately a thin view over the *real* backend modules: the archive is
-//! loaded with `store::load_state()`, filtering/sorting goes through
-//! `search::filter_items` with a `router::Query`, item records are the actual
+//! This module is launched from `main()`. It is deliberately a thin view over
+//! the *real* backend modules: the archive is loaded with `store::load_state()`,
+//! filtering/sorting goes through `search::filter_items` with a `query::Query`,
+//! item records are the actual
 //! `models::Item` type, wiki data comes from `wiki_core` helpers, and stored
 //! paths are resolved with `paths::from_stored_path`.
 //! Nothing here redefines the on-disk schema or reimplements search.
@@ -25,7 +25,7 @@ use crate::desktop_bulk::{apply_bulk, parse_tag_list, BulkAction};
 use crate::desktop_import::{import_files, scan_folder, ImportMeta, ImportOutcome, SourceInfo};
 use crate::desktop_settings::{self, SettingsDraft};
 use crate::models::{Collection, Item, CONTENT_RATINGS};
-use crate::router::Query;
+use crate::query::Query;
 use crate::search::{category_context, filter_items, tag_category};
 use crate::state::Db;
 use crate::{jsutil, paths, store, wiki_core};
@@ -441,7 +441,7 @@ impl UrlDialogState {
 /* ------------------------------------------------------------------ */
 
 struct DesktopApp {
-    /// The exact in-memory state the axum server uses.
+    /// The archive records loaded from the on-disk store.
     db: Db,
     view: View,
     /// Free-text search, passed to the backend as the `q` query parameter.
@@ -996,9 +996,8 @@ impl DesktopApp {
             }
         }
 
-        // Same serialization as the async `store::save_data`: the desktop
-        // window is the only writer while it is open, so a failed try-lock
-        // just means "try again".
+        // The desktop window is the only writer while it is open, so a failed
+        // try-lock just means "try again".
         let Some(_guard) = store::try_save_lock() else {
             self.error = Some("Another save is in progress; try again".to_string());
             return;
@@ -3903,7 +3902,7 @@ impl eframe::App for DesktopApp {
     }
 }
 
-/// Launch the native window. Called from `main()` for `--desktop` / `--gui`.
+/// Launch the native window. Called from `main()`.
 pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

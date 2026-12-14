@@ -3,13 +3,12 @@ name = "mobilis"
 version = "1.0.0"
 edition = "2021"
 rust-version = "1.89"
-description = "MOBILIS - local, offline art archive (native desktop app and HTTP server)"
+description = "MOBILIS - local, offline art archive (native desktop app)"
 license = "MIT"
 repository = "https://github.com/redivonaut/MOBILIS"
 
 [dependencies]
-axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "process", "sync", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,19 +18,14 @@ chrono = { version = "0.4", features = ["serde"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff"] }
 reqwest = { version = "0.13", features = ["json"] }
 url = "2"
-http-body = "1"
-tokio-stream = "0.1"
-tokio-util = { version = "0.7", features = ["io"] }
 
-# Native desktop GUI (activated with `--desktop` / `--gui`).
+# Native desktop GUI.
 eframe = "0.29.1"
 egui = "0.29.1"
 
 [profile.release]
 # Release builds trade longer link times (thin LTO, single codegen unit) for a
 # smaller, faster binary; symbols are stripped to keep the shipped exe lean.
-# `panic = "abort"` is deliberately NOT set: the HTTP server relies on catching
-# panics per handler.
 opt-level = 3
 lto = "thin"
 codegen-units = 1

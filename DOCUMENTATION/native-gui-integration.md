@@ -1,8 +1,13 @@
 # Native egui/eframe GUI integration — code reuse audit
 
-> **Status:** implemented. This audit led to `src/desktop_ui.rs` inside the main binary
-> (`--desktop` / `--gui`, now the default mode). The old `desktop/` prototype crate it
-> warns about has since been deleted. The notes below are kept as the design rationale.
+> **Status:** implemented — this audit led to `src/desktop_ui.rs` inside the main binary.
+> The HTTP server it discusses has since been removed (2026-12-14), so the native egui
+> window is now the **only** mode of MOBILIS: there is no server/HTTP API to talk to and
+> no dual-mode choice to make. The old `desktop/` prototype crate it warns about has been
+> deleted. The notes below are kept as **historical design rationale**, not current usage
+> instructions: references in the body to running the server, to `--server` / `--desktop`
+> / `--gui` flags, or to the `desktop/` crate describe the pre-removal design. Whether
+> those flag names still exist is Unverified.
 
 Scope: read-only audit of the Rust rewrite at `C:\MOBILIS` (commit `7888d2e`, 17 modules under `src/`), plus `Cargo.toml`. Files inspected: `src/models.rs`, `src/store.rs`, `src/search.rs`, `src/paths.rs`, `src/state.rs`, `src/stats.rs`, `src/wiki_core.rs`, `src/media.rs`, `src/serve.rs`, `src/router.rs`, `src/main.rs`, `src/http.rs`, `src/normalize.rs`, and the pre-existing `desktop/` prototype crate (since deleted — see the status note above and commit `81bc079`). No source was modified and no server/app was run.
 

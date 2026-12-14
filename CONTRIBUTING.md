@@ -3,15 +3,14 @@
 ## Prerequisites
 
 - **Windows 10/11.** The native window and the file operations target Windows
-  (Explorer reveal, console handling, path rules); server mode is otherwise
-  portable but only Windows is tested.
+  (Explorer reveal, console handling, path rules); only Windows is tested.
 - **Rust stable, 1.89 or newer.** Declared as `rust-version` in `Cargo.toml`;
   the floor comes from the dependency tree (verified with 1.100.1).
 - **MSVC C++ build tools** (Visual Studio Build Tools, "Desktop development
   with C++"). `rusqlite` builds bundled SQLite from C source, so a C compiler
   is required on Windows.
 - **Optional: ffmpeg on `PATH`** for video thumbnails. Without it, videos keep
-  a placeholder and play externally.
+  a placeholder and play in the OS player.
 
 ## Build and run
 
@@ -19,54 +18,50 @@
 cargo build --release
 ```
 
-The binary is `target\release\mobilis.exe`:
-
-- double-click / no flag -> the native egui window
-- `mobilis.exe --server` -> the browser dashboard on <http://localhost:8787>
-  (`PORT` overrides the port, `MOBILIS_HOST` the bind address; it is loopback
-  by default)
+Double-click `target\release\mobilis.exe` to open the native egui window. There
+is no flag to pass and no second launcher. You can also run it from a terminal:
 
 ```bat
+cargo run --release
 cargo test
-cargo run --release -- --server
 ```
 
-**Data safety:** the app resolves `config.json`, `data/` and `archive/` from
-the app root next to the executable. Never point a development build at your
-real archive -- run it from a scratch folder or set a scratch `archiveRoot` in
-that copy's `config.json`.
+**Data safety:** the app resolves `config.json`, `data/` and `archive/` from the
+app root next to the executable. Never point a development build at your real
+archive -- run it from a scratch folder or set a scratch `archiveRoot` in that
+copy's `config.json`.
 
-## Layout
+## Module map
 
-| Path | What lives there |
+The native window is one view over a shared backend; the source tree is grouped
+by role rather than by mode:
+
+| Area | Role |
 |---|---|
-| `src/main.rs` | Entry point, mode selection (`--server`), console handling |
-| `src/router.rs`, `src/serve.rs` | axum dispatch, static files, `/media`, `/thumb` |
-| `src/routes_misc.rs`, `src/remote.rs`, `src/danbooru.rs`, `src/media.rs`, `src/http.rs` | API handlers, imports, Danbooru API, thumbnails/dedup, HTTP helpers |
-| `src/store.rs`, `src/paths.rs`, `src/models.rs`, `src/state.rs`, `src/normalize.rs` | Persistence, path rules, schema, shared state, metadata normalization |
-| `src/search.rs`, `src/stats.rs`, `src/wiki_core.rs`, `src/jsutil.rs` | Query engine and derived data |
-| `src/desktop_ui.rs`, `src/desktop_*.rs` | The native egui window and its feature cores |
-| `public/` | Browser dashboard (HTML/CSS/JS), served only in `--server` mode |
-| `DOCUMENTATION/` | Design notes and audit reports' companions |
+| Entry point | Process startup, window/console handling and archive loading |
+| Native UI | egui/eframe window, panels, editors, settings dialogs and background network tasks |
+| Persistence & paths | Archive load/save for JSON and SQLite, backup rotation, app-root/path rules, schema/models and metadata normalization |
+| Search & derived data | Query parsing and filtering, facets/stats, wiki logic and metadata helpers |
+| Media & imports | Thumbnails, duplicate fingerprints, Link/URL imports and file operations |
+| `DOCUMENTATION/` | Design notes and companions to the audit reports |
 
 ## Conventions
 
-- 4-space indent, doc comments on modules and non-obvious functions; keep the
-  "mirrors server.js L..." notes when porting legacy behavior.
-- Desktop and server share the same schema and helpers (`store`, `search`,
-  `paths`, `models`). Do not fork or redefine the on-disk format for one mode.
+- 4-space indent, doc comments on modules and non-obvious functions; keep notes
+  that explain non-obvious behavior and the reason for a workaround.
+- Every UI path uses the same schema and helpers (persistence, search, paths,
+  models). Do not fork or redefine the on-disk format for one feature.
 - Rotate backups, then persist; never delete media before the metadata write
   is durable.
-- Add a unit test in `src/tests.rs` for search/parse/normalization changes.
-- When a feature ships, update `README.md` and the parity list in
-  `DOCUMENTATION/desktop-app.md`.
+- Add a unit test for search/parse/normalization changes.
+- When a feature ships, update `README.md` and `CHANGELOG.md`.
 
 ## Dependency updates
 
 Dependabot opens Cargo update PRs weekly. Review each PR as it arrives and merge
 it once CI is green. For an urgent security patch, update only the affected crate
 with `cargo update -p <crate>`, then run `cargo test` before committing. Keep
-`Cargo.lock` committed — commit lockfile changes alongside any manifest change so
+`Cargo.lock` committed -- commit lockfile changes alongside any manifest change so
 builds stay reproducible.
 
 Duplicated crate versions in `cargo tree --duplicates` are expected in the GUI
@@ -78,7 +73,7 @@ just to deduplicate the tree.
 
 No new dependencies are added for developer tooling. Use `cargo-llvm-cov` for
 coverage, and `proptest` plus `cargo-fuzz` for the query parser and the template
-renderer. None of these are wired into CI yet — run them locally when changing
+renderer. None of these are wired into CI yet -- run them locally when changing
 those paths.
 
 ## Data files are never committed

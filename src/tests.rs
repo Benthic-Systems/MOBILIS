@@ -9,9 +9,6 @@ use chrono::TimeZone;
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::danbooru::{
-    danbooru_post, danbooru_post_id, danbooru_rating, danbooru_tag_string, encode_component,
-};
 use crate::desktop_files::{move_file, reorganize, rename_apply, rename_preview, RenameRow};
 use crate::media::{
     find_duplicate_groups, phash_distance, phash_hex_valid, phash_value,
@@ -21,11 +18,10 @@ use crate::paths::{
     from_stored_path, relative_path_for, safe_segment, to_stored_path, tokens_for,
     unique_destination,
 };
+use crate::query::Query;
 use crate::remote::{fxtwitter_link_info, media_url_for, parse_tweet_url};
-use crate::router::Query;
-use crate::search::{category_context, filter_items, normalize_search_date};
+use crate::search::{filter_items, normalize_search_date};
 use crate::state::Db;
-use crate::stats::stats_from;
 use crate::store::{backup_name_re, file_name_to_string, parse_backup_stamp_ms};
 use crate::wiki_core::{find_wiki, wiki_key, wiki_with_counts};
 
@@ -299,7 +295,7 @@ fn default_config_and_package_name() {
 }
 
 /* ------------------------------------------------------------------ */
-/* router::Query                                                      */
+/* query::Query                                                       */
 /* ------------------------------------------------------------------ */
 
 #[test]
@@ -457,114 +453,6 @@ fn filter_items_sort_orders() {
     // Sorting also applies on top of filtering.
     assert_eq!(ids(&db, "q=tag:sunset&sort=rating"), sv(&["i1", "i5"]));
     assert_eq!(ids(&db, "q=tag:sunset&sort=oldest"), sv(&["i5", "i1"]));
-}
-
-/* ------------------------------------------------------------------ */
-/* stats::stats_from                                                  */
-/* ------------------------------------------------------------------ */
-
-#[test]
-fn stats_from_totals_favorites_and_content_ratings() {
-    let s = stats_from(&fixture_db());
-    assert_eq!(s["total"], json!(5));
-    assert_eq!(s["favorites"], json!(3));
-    assert_eq!(s["videos"], json!(1));
-    assert_eq!(s["contentRatings"], json!({"safe": 2, "suggestive": 2, "explicit": 1}));
-}
-
-#[test]
-fn stats_from_fandom_and_artist_counts() {
-    let s = stats_from(&fixture_db());
-    assert_eq!(
-        s["fandoms"],
-        json!([
-            {"name": "Genshin Impact", "total": 2},
-            {"name": "Original", "total": 2},
-            {"name": "Blue Archive", "total": 1}
-        ]),
-        "count desc, then localeCompare on name"
-    );
-    assert_eq!(
-        s["artists"],
-        json!([
-            {"name": "Alice", "total": 2},
-            {"name": "Bob", "total": 1},
-            {"name": "Carol", "total": 1},
-            {"name": "Dave", "total": 1}
-        ])
-    );
-
-    // Empty names become "Untagged" in both breakdowns.
-    let db = make_db_with(
-        vec![
-            item_json("u1", json!({"fandom": "", "artist": ""})),
-            item_json("u2", json!({"fandom": "", "artist": ""})),
-        ],
-        Vec::new(),
-        Vec::new(),
-        json!({}),
-    );
-    let s = stats_from(&db);
-    assert_eq!(s["fandoms"], json!([{"name": "Untagged", "total": 2}]));
-    assert_eq!(s["artists"], json!([{"name": "Untagged", "total": 2}]));
-}
-
-#[test]
-fn stats_from_tag_categories_and_collections() {
-    let s = stats_from(&fixture_db());
-    assert_eq!(
-        s["tags"],
-        json!([
-            {"name": "Alice", "total": 2, "category": "artist"},
-            {"name": "portrait", "total": 2, "category": "general"},
-            {"name": "sunset", "total": 2, "category": "general"},
-            {"name": "blue_eyes", "total": 1, "category": "general"},
-            {"name": "Bob", "total": 1, "category": "artist"},
-            {"name": "Diana", "total": 1, "category": "character"},
-            {"name": "Genshin Impact", "total": 1, "category": "copyright"},
-            {"name": "red_hair", "total": 1, "category": "general"},
-            {"name": "water", "total": 1, "category": "character"}
-        ])
-    );
-    assert_eq!(
-        s["artistTags"],
-        json!([
-            {"name": "Alice", "total": 2, "category": "artist"},
-            {"name": "Bob", "total": 1, "category": "artist"}
-        ])
-    );
-    assert_eq!(
-        s["copyrightTags"],
-        json!([{"name": "Genshin Impact", "total": 1, "category": "copyright"}])
-    );
-    assert_eq!(
-        s["characterTags"],
-        json!([
-            {"name": "Diana", "total": 1, "category": "character"},
-            {"name": "water", "total": 1, "category": "character"}
-        ]),
-        "wiki type and tagCategories override both apply"
-    );
-    assert_eq!(
-        s["generalTags"],
-        json!([
-            {"name": "portrait", "total": 2, "category": "general"},
-            {"name": "sunset", "total": 2, "category": "general"},
-            {"name": "blue_eyes", "total": 1, "category": "general"},
-            {"name": "red_hair", "total": 1, "category": "general"}
-        ])
-    );
-    let categories = ["artistTags", "copyrightTags", "characterTags", "generalTags"];
-    let partitioned: usize = categories
-        .iter()
-        .map(|key| s[key].as_array().unwrap().len())
-        .sum();
-    assert_eq!(partitioned, s["tags"].as_array().unwrap().len());
-    assert_eq!(
-        s["collections"],
-        json!([{"id": "col1", "name": "Favorites", "total": 2}]),
-        "collection totals count items carrying the id"
-    );
 }
 
 /* ------------------------------------------------------------------ */
@@ -1174,87 +1062,6 @@ fn parse_backup_stamp_ms_matches_local_calendar_and_rejects_bad_dates() {
     assert_eq!(parse_backup_stamp_ms("archive-20230229-120000.json"), None);
     assert_eq!(parse_backup_stamp_ms("archive-19000229-120000.json"), None);
     assert_eq!(parse_backup_stamp_ms("not-a-backup.json"), None);
-}
-
-/* ------------------------------------------------------------------ */
-/* danbooru: stable ids + response shape                              */
-/* ------------------------------------------------------------------ */
-
-#[test]
-fn danbooru_post_id_is_a_stable_48bit_sha256_prefix() {
-    let item = Item::from_lossy(json!({"id": "i1"}));
-    assert_eq!(
-        danbooru_post_id(&item),
-        84_497_968_606_591.0,
-        "golden value for id 'i1' (SHA-256 4c d9 b7 67 2d 7f)"
-    );
-    let mut other = item.clone();
-    other.title = "changed".to_string();
-    assert_eq!(danbooru_post_id(&other), danbooru_post_id(&item), "id alone decides it");
-    assert_ne!(
-        danbooru_post_id(&Item::from_lossy(json!({"id": "i2"}))),
-        danbooru_post_id(&item)
-    );
-}
-
-#[test]
-fn danbooru_response_shape_tags_rating_and_files() {
-    let db = fixture_db();
-    let ctx = category_context(&db);
-    let item = &db.items[0]; // i1
-    let post = danbooru_post(&db, &ctx, item);
-    assert_eq!(post["id"], json!(danbooru_post_id(item)));
-    assert_eq!(post["tags"], json!("Alice Genshin_Impact red_hair sunset"));
-    assert_eq!(post["created_at"], json!("2024-01-01T00:00:00.000Z"));
-    assert_eq!(post["rating"], json!("s"));
-    assert_eq!(post["score"], json!(0));
-    assert_eq!(post["source"], json!(""));
-    assert_eq!(post["is_favorited"], json!(true));
-    assert_eq!(post["status"], json!("active"));
-    assert_eq!(post["change_seq"], json!(0));
-    assert_eq!(post["file_url"], json!("/media/Fandom/i1.png"));
-    assert_eq!(post["file"]["url"], json!("/media/Fandom/i1.png"));
-    assert_eq!(post["file"]["ext"], json!("png"));
-    assert_eq!(post["file"]["width"], json!(100));
-    assert_eq!(post["file"]["height"], json!(100));
-    assert_eq!(post["file"]["size"], json!(100));
-
-    assert_eq!(danbooru_rating("safe"), "s");
-    assert_eq!(danbooru_rating("suggestive"), "q");
-    assert_eq!(danbooru_rating("explicit"), "e");
-    assert_eq!(danbooru_rating(""), "s");
-    assert_eq!(danbooru_rating("bogus"), "s");
-
-    let video = Item::from_lossy(json!({
-        "id": "v1", "filename": "clip.mp4", "path": "Videos/clip.mp4", "contentRating": "explicit"
-    }));
-    let vpost = danbooru_post(&db, &ctx, &video);
-    assert_eq!(vpost["rating"], json!("e"));
-    assert_eq!(vpost["file"]["ext"], json!("mp4"));
-}
-
-#[test]
-fn danbooru_tag_string_orders_categories_dedups_and_encodes_urls() {
-    let db = fixture_db();
-    let ctx = category_context(&db);
-    let item = Item::from_lossy(json!({
-        "id": "x",
-        "filename": "a b.PNG",
-        "path": "Fandom/A B/c@d?.png",
-        "artist": "Alice",
-        "fandom": "Genshin Impact",
-        "tags": ["  red   hair ", "Alice", "Genshin Impact", "", "Di"]
-    }));
-    // artist -> copyright -> character (wiki alias "Di") -> general, whitespace collapsed
-    assert_eq!(
-        danbooru_tag_string(&db, &ctx, &item),
-        "Alice Genshin_Impact Di red_hair"
-    );
-    assert_eq!(encode_component("a b/c@d"), "a%20b%2Fc%40d");
-    assert_eq!(encode_component("azAZ09-_.!~*'()"), "azAZ09-_.!~*'()");
-    let post = danbooru_post(&db, &ctx, &item);
-    assert_eq!(post["file_url"], json!("/media/Fandom/A%20B/c%40d%3F.png"));
-    assert_eq!(post["file"]["ext"], json!("png"));
 }
 
 /* ------------------------------------------------------------------ */

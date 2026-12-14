@@ -8,7 +8,7 @@ All notable changes to MOBILIS. The format is based on
 
 ### Added
 
-- Native egui desktop window: browser-mirroring layout (sidebar, top bar,
+- Native egui desktop window: dashboard-style layout (sidebar, top bar,
   toolbar, cards/list, details panel) with search, facets, sort and filter chips.
 - Native imports: drag & drop / folder scan and Link (Twitter/X) import;
   downloader-based URL import (`gallery-dl` / `yt-dlp`).
@@ -18,7 +18,6 @@ All notable changes to MOBILIS. The format is based on
 - Autocomplete and tag suggestions in the native search box and editors.
 - Full-size image preview, ffmpeg video stills and SauceNAO "Find source"
   (with a privacy confirmation).
-- `MOBILIS_HOST` bind-address override; `--server` mode flag.
 - MIT license, CONTRIBUTING, CHANGELOG and a troubleshooting guide.
 - GitHub Actions CI (test, release build, clippy, advisory rustfmt), a
   tag-driven Windows release with SHA-256 checksums, Dependabot and
@@ -27,8 +26,7 @@ All notable changes to MOBILIS. The format is based on
 ### Changed
 
 - Renamed from Art Archive to MOBILIS (binary, UI, exports and repository).
-- `mobilis.exe` opens the native window by default; the browser dashboard is
-  now `--server` mode.
+- `mobilis.exe` opens the native window; MOBILIS is now native-only.
 
 ### Fixed
 
@@ -42,6 +40,10 @@ All notable changes to MOBILIS. The format is based on
 
 ### Removed
 
+- The browser dashboard (`public/`) and server mode (`--server`), including the
+  `PORT` and `MOBILIS_HOST` overrides and the `start.bat` / `start-desktop.bat`
+  launchers.
+- The Danbooru-compatible HTTP API.
 - The Node HTTP server (replaced by the Rust axum port).
 - The superseded standalone `desktop/` prototype crate.
 

@@ -1,34 +1,21 @@
-//! Media, thumbnails and duplicate detection — ports of server.js detectFfmpeg
-//! (L1298), extractVideoThumb / spawnThumbBatch / queueThumbs / queuePhashes,
-//! the dHash/phash fingerprinting helpers, and the duplicate-reporting routes
-//! (GET /api/duplicates, POST /api/duplicates/scan). Owned by the media agent.
+//! Media, thumbnails and duplicate detection for the native window.
 //!
-//! serve.rs (already written) calls `extract_video_thumb` and `spawn_thumb_batch`;
-//! main.rs calls `detect_ffmpeg`; router.rs calls the two duplicate handlers.
-//!
-//! Where server.js shells out to PowerShell (make-thumbs.ps1 / make-phash.ps1),
-//! this port computes the same outputs natively with the `image` crate:
-//! thumbnails are longest-side 400 composited onto white at JPEG quality 82,
-//! fingerprints are 9x8 dHash gradients rendered as 16 lowercase hex digits.
-//! ffmpeg stays a subprocess (video frame extraction).
+//! The desktop calls `detect_ffmpeg`, `write_image_thumb`, `phash_jobs` /
+//! `compute_phash_for` and `find_duplicate_groups`. Where server.js shells out
+//! to PowerShell (make-thumbs.ps1 / make-phash.ps1), this port computes the same
+//! outputs natively with the `image` crate: thumbnails are longest-side 400
+//! composited onto white at JPEG quality 82, fingerprints are 9x8 dHash
+//! gradients rendered as 16 lowercase hex digits.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
-use axum::http::Response;
-use axum::response::IntoResponse;
 use serde_json::Value;
-use tokio::process::Command as TokioCommand;
 
-use crate::http::{json_error, send_json, AppError};
-use crate::models::{Item, THUMB_SUPPORTED_EXT, VIDEO_EXT};
-use crate::paths::{from_stored_path, js_extname, resolve_archive_root, thumb_dir};
-use crate::state::{AppState, Db};
-use crate::store::save_data;
+use crate::models::{Item, THUMB_SUPPORTED_EXT};
+use crate::paths::{from_stored_path, js_extname, resolve_archive_root};
+use crate::state::Db;
 
 /// NEAR_DUP_MAX_DISTANCE (server.js L1445): two images whose dHashes differ in
 /// at most this many bits count as a near-duplicate pair.
@@ -37,16 +24,14 @@ const NEAR_DUP_MAX_DISTANCE: u32 = 8;
 const THUMB_MAX_SIZE: u32 = 400;
 /// JPEG quality parameter in make-thumbs.ps1.
 const THUMB_JPEG_QUALITY: u8 = 82;
-/// The CHUNK size used by queueThumbs / queuePhashes / scanAllPhashes.
-const THUMB_CHUNK: usize = 12;
 /// detectFfmpeg's five-second budget (server.js L1312).
 const FFMPEG_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// CREATE_NO_WINDOW — mirrors Node's `windowsHide` on every spawned child.
+/// CREATE_NO_WINDOW — mirrors Node's `windowsHide` on the probe child.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /* ------------------------------------------------------------------ */
-/* ffmpeg detection and video frame extraction                          */
+/* ffmpeg detection                                                     */
 /* ------------------------------------------------------------------ */
 
 /// Mirrors `detectFfmpeg()` — true when an ffmpeg binary is runnable.
@@ -95,85 +80,9 @@ fn spawn_ffmpeg_probe() -> std::io::Result<std::process::Child> {
     cmd.spawn()
 }
 
-/// runFfmpegFrame from server.js L1320-1330: runs ffmpeg with stderr ignored
-/// and reports success only on a clean exit.
-async fn run_ffmpeg_frame(args: &[&OsStr]) -> bool {
-    let mut cmd = TokioCommand::new("ffmpeg");
-    cmd.arg("-hide_banner").arg("-loglevel").arg("error").args(args);
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    match cmd.spawn() {
-        Ok(mut child) => matches!(child.wait().await, Ok(status) if status.success()),
-        Err(_) => false,
-    }
-}
-
-/// Mirrors `extractVideoThumb` — extracts a single frame ~1s into a video into
-/// `dst`. Clips shorter than the seek target produce no frame, so retry from 0;
-/// a missing output file counts as failure. Never panics — the caller treats a
-/// missing thumb as "no thumbnail".
-pub async fn extract_video_thumb(src: &Path, dst: &Path) {
-    for seek in ["1", "0"] {
-        let args: &[&OsStr] = &[
-            OsStr::new("-ss"),
-            OsStr::new(seek),
-            OsStr::new("-i"),
-            src.as_os_str(),
-            OsStr::new("-frames:v"),
-            OsStr::new("1"),
-            OsStr::new("-q:v"),
-            OsStr::new("2"),
-            OsStr::new("-y"),
-            dst.as_os_str(),
-        ];
-        if run_ffmpeg_frame(args).await && tokio::fs::try_exists(dst).await.unwrap_or(false) {
-            return;
-        }
-    }
-    // Drop any partial output, like the Node version.
-    let _ = tokio::fs::remove_file(dst).await;
-}
-
 /* ------------------------------------------------------------------ */
 /* Thumbnails                                                           */
 /* ------------------------------------------------------------------ */
-
-/// True when a thumbnail can be generated for this item right now
-/// (thumbSupported, server.js L1346-1350).
-fn thumb_supported(item: &Item, ffmpeg_available: bool) -> bool {
-    let ext = js_extname(&item.filename).to_lowercase();
-    if item.kind == "video" {
-        return ffmpeg_available && VIDEO_EXT.contains(&ext.as_str());
-    }
-    item.kind == "image" && THUMB_SUPPORTED_EXT.contains(&ext.as_str())
-}
-
-fn thumb_path_for(id: &str) -> PathBuf {
-    thumb_dir().join(format!("{}.jpg", id))
-}
-
-/// Mirrors `spawnThumbBatch` — generates thumbnails for a batch of (src, dst)
-/// jobs concurrently. The Node version shells out to make-thumbs.ps1; this one
-/// runs the same algorithm natively. Called by serve.rs; a failing job simply
-/// leaves its destination missing (the caller checks for the file).
-pub async fn spawn_thumb_batch(jobs: &[(PathBuf, PathBuf)]) {
-    if jobs.is_empty() {
-        return;
-    }
-    let mut set = tokio::task::JoinSet::new();
-    for (src, dst) in jobs {
-        let src = src.clone();
-        let dst = dst.clone();
-        set.spawn_blocking(move || write_image_thumb(&src, &dst));
-    }
-    while let Some(result) = set.join_next().await {
-        // A failing job is skipped silently, like the PowerShell script does.
-        let _ = result;
-    }
-}
 
 /// Decode an image with hard limits, so a tiny crafted file cannot allocate
 /// gigabytes (decompression bomb).
@@ -226,59 +135,6 @@ pub(crate) fn write_image_thumb(src: &Path, dst: &Path) {
             image::codecs::jpeg::JpegEncoder::new_with_quality(file, THUMB_JPEG_QUALITY);
         let _ = encoder.write_image(rgb.as_raw(), tw, th, image::ExtendedColorType::Rgb8);
     }
-}
-
-/// queueThumbs from server.js L1375-1397: thumbnails for freshly imported items
-/// are generated in the background so imports stay fast. Images run in chunks of
-/// 12; videos are decoded one at a time (ffmpeg is CPU-heavy). A bad file never
-/// stops the loop — except a stored path that escapes the archive root, which
-/// aborts the whole routine like the throw escaping Node's IIFE.
-pub fn queue_thumbs(state: &AppState, items: &[Item]) {
-    let ffmpeg_available = state.ffmpeg_available;
-    let pending: Vec<Item> = items
-        .iter()
-        .filter(|item| thumb_supported(item, ffmpeg_available) && !thumb_path_for(&item.id).exists())
-        .cloned()
-        .collect();
-    if pending.is_empty() {
-        return;
-    }
-    let state = state.clone();
-    let runtime = match tokio::runtime::Handle::try_current() {
-        Ok(handle) => handle,
-        Err(_) => {
-            // Called outside the runtime: nothing to spawn on, so skip quietly.
-            return;
-        }
-    };
-    runtime.spawn(async move {
-        let root = {
-            let db = state.db.read().await;
-            resolve_archive_root(&db.config)
-        };
-        let images: Vec<&Item> = pending.iter().filter(|item| item.kind == "image").collect();
-        for chunk in images.chunks(THUMB_CHUNK) {
-            let mut jobs: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(chunk.len());
-            for item in chunk {
-                match from_stored_path(&root, &item.path) {
-                    Ok(src) => jobs.push((src, thumb_path_for(&item.id))),
-                    // A path that escapes the archive root kills the whole
-                    // background routine, mirroring the Node throw.
-                    Err(_) => return,
-                }
-            }
-            spawn_thumb_batch(&jobs).await;
-        }
-        // Videos are decoded one at a time; one bad file never stops the loop.
-        for item in &pending {
-            if item.kind != "video" {
-                continue;
-            }
-            if let Ok(src) = from_stored_path(&root, &item.path) {
-                extract_video_thumb(&src, &thumb_path_for(&item.id)).await;
-            }
-        }
-    });
 }
 
 /* ------------------------------------------------------------------ */
@@ -348,93 +204,12 @@ pub(crate) fn compute_phash_for(src: &Path) -> Option<String> {
     compute_phash(src)
 }
 
-/// Runs compute_phash for every job concurrently (spawn_blocking) and returns
-/// results aligned with `jobs` — the native stand-in for spawnPhashBatch's
-/// parallel PowerShell batch plus per-file result collection.
-async fn compute_phash_batch(jobs: &[(Item, PathBuf)]) -> Vec<Option<String>> {
-    let mut set = tokio::task::JoinSet::new();
-    for (index, job) in jobs.iter().enumerate() {
-        let src = job.1.clone();
-        set.spawn_blocking(move || (index, compute_phash(&src)));
-    }
-    let mut results: Vec<Option<String>> = vec![None; jobs.len()];
-    while let Some(joined) = set.join_next().await {
-        if let Ok((index, hash)) = joined {
-            if index < results.len() {
-                results[index] = hash;
-            }
-        }
-    }
-    results
-}
-
 /// phashSupported from server.js L1468-1471.
 fn phash_supported(item: &Item) -> bool {
     let ext = js_extname(&item.filename).to_lowercase();
     item.kind == "image"
         && item.phash.as_deref().unwrap_or("").is_empty()
         && THUMB_SUPPORTED_EXT.contains(&ext.as_str())
-}
-
-/// queuePhashes from server.js L1475-1504: fingerprint freshly imported items
-/// in the background, same pattern as queueThumbs. The import response stays
-/// fast and results appear shortly; only still-unfingerprinted items are filled
-/// in, and the database is saved once at the end if anything changed.
-pub fn queue_phashes(state: &AppState, items: &[Item]) {
-    let pending: Vec<Item> = items.iter().filter(|item| phash_supported(item)).cloned().collect();
-    if pending.is_empty() {
-        return;
-    }
-    let state = state.clone();
-    let runtime = match tokio::runtime::Handle::try_current() {
-        Ok(handle) => handle,
-        Err(_) => {
-            // Called outside the runtime: nothing to spawn on, so skip quietly.
-            return;
-        }
-    };
-    runtime.spawn(async move {
-        let root = {
-            let db = state.db.read().await;
-            resolve_archive_root(&db.config)
-        };
-        let mut changed = false;
-        for chunk in pending.chunks(THUMB_CHUNK) {
-            let mut jobs: Vec<(Item, PathBuf)> = Vec::new();
-            for item in chunk {
-                // Unreadable paths are skipped silently.
-                if let Ok(src) = from_stored_path(&root, &item.path) {
-                    jobs.push((item.clone(), src));
-                }
-            }
-            if jobs.is_empty() {
-                continue;
-            }
-            let hashes = compute_phash_batch(&jobs).await;
-            let mut db = state.db.write().await;
-            for ((item, _src), hash) in jobs.iter().zip(hashes) {
-                let Some(hex) = hash else { continue };
-                if !phash_hex_valid(&hex) {
-                    continue;
-                }
-                if let Some(target) = db.items.iter_mut().find(|i| i.id == item.id) {
-                    // Only fill in items that are still unfingerprinted, like
-                    // the Node `!job.item.phash` guard.
-                    if target.phash.as_deref().unwrap_or("").is_empty() {
-                        target.phash = Some(hex);
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if changed {
-            // saveData() failures inside the Node IIFE are swallowed by the
-            // trailing .catch — log them and keep going.
-            if let Err(err) = save_data(&state).await {
-                eprintln!("{}", err);
-            }
-        }
-    });
 }
 
 /* ------------------------------------------------------------------ */
@@ -579,94 +354,4 @@ pub fn find_duplicate_groups(db: &Db) -> Value {
 
     let missing = db.items.iter().filter(|item| phash_supported(item)).count();
     serde_json::json!({ "exact": exact, "near": near, "missing": missing })
-}
-
-/// scanAllPhashes from server.js L1600-1626: backfills fingerprints for
-/// everything not covered yet (e.g. items imported before this feature). Runs
-/// to completion for the caller; returns (scanned, failed). A save failure
-/// surfaces as Err, like the Node throw the route lets through to the 500.
-async fn scan_all_phashes(state: &AppState) -> Result<(i64, i64), AppError> {
-    let pending: Vec<Item> = {
-        let db = state.db.read().await;
-        db.items.iter().filter(|item| phash_supported(item)).cloned().collect()
-    };
-    let root = {
-        let db = state.db.read().await;
-        resolve_archive_root(&db.config)
-    };
-    let mut scanned: i64 = 0;
-    let mut failed: i64 = 0;
-    for chunk in pending.chunks(THUMB_CHUNK) {
-        let mut jobs: Vec<(Item, PathBuf)> = Vec::new();
-        for item in chunk {
-            match from_stored_path(&root, &item.path) {
-                Ok(src) => jobs.push((item.clone(), src)),
-                Err(_) => failed += 1,
-            }
-        }
-        if jobs.is_empty() {
-            continue;
-        }
-        let hashes = compute_phash_batch(&jobs).await;
-        let mut db = state.db.write().await;
-        for ((item, _src), hash) in jobs.iter().zip(hashes) {
-            match hash {
-                // Unconditional set, like the Node backfill (`job.item.phash = hex`).
-                Some(hex) if phash_hex_valid(&hex) => {
-                    if let Some(target) = db.items.iter_mut().find(|i| i.id == item.id) {
-                        target.phash = Some(hex);
-                    }
-                    scanned += 1;
-                }
-                _ => failed += 1,
-            }
-        }
-    }
-    if scanned > 0 {
-        save_data(state).await.map_err(AppError::Msg)?;
-    }
-    Ok((scanned, failed))
-}
-
-/* ------------------------------------------------------------------ */
-/* HTTP handlers                                                        */
-/* ------------------------------------------------------------------ */
-
-/// GET /api/duplicates — server.js L2368-2370.
-pub async fn handle_duplicates(state: &AppState) -> Response<Body> {
-    let payload = {
-        let db = state.db.read().await;
-        find_duplicate_groups(&db)
-    };
-    send_json(200, &payload)
-}
-
-/// POST /api/duplicates/scan — server.js L2372-2381. `phashBusy` is a module
-/// global in Node; a static AtomicBool is the same one-slot guard, and a second
-/// request while one is running gets a 409.
-pub async fn handle_duplicates_scan(state: &AppState) -> Response<Body> {
-    static PHASH_BUSY: AtomicBool = AtomicBool::new(false);
-    if PHASH_BUSY.swap(true, Ordering::SeqCst) {
-        return json_error(409, "A fingerprint scan is already running");
-    }
-    let result = scan_all_phashes(state).await;
-    PHASH_BUSY.store(false, Ordering::SeqCst);
-    match result {
-        Ok((scanned, failed)) => {
-            let missing = {
-                let db = state.db.read().await;
-                db.items.iter().filter(|item| phash_supported(item)).count()
-            };
-            send_json(
-                200,
-                &serde_json::json!({
-                    "ok": true,
-                    "scanned": scanned,
-                    "failed": failed,
-                    "missing": missing,
-                }),
-            )
-        }
-        Err(err) => err.into_response(),
-    }
 }
