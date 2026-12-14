@@ -20,7 +20,6 @@ use serde_json::Value;
 
 use crate::jsutil::js_to_string;
 use crate::models::{Config, CONTENT_RATINGS};
-use crate::state::Db;
 use crate::store;
 
 /// Storage backends the application can load from and save to.
@@ -147,29 +146,4 @@ impl SettingsDraft {
 /// through the normal data path.
 pub fn save(config: &Config) -> Result<(), String> {
     store::save_config(config)
-}
-
-/// Change only `db.config.backend` (after validating the value).
-///
-/// There is no explicit migration helper in `store.rs`. The existing
-/// [`store::load_state`] path copies data between JSON (`data/archive.json`)
-/// and SQLite (`data/archive.db`) on the *next* load: it reads the backend
-/// named in the config and, when that store is empty, falls back to the other
-/// one and writes the records across. (`routes_misc::config` also copies data
-/// immediately, but that is an HTTP handler needing `AppState`, not usable
-/// from this logic-only module.)
-///
-/// Consequently this function does **not** migrate anything, write the config
-/// file, create the archive root, or refresh `db.items`/`collections`/`wiki`.
-/// The native UI should call [`save`] to persist the choice, then tell the user
-/// to restart/rescan so `store::load_state()` runs and migrates the data.
-pub fn switch_backend(db: &mut Db, backend: &str) -> Result<(), String> {
-    if !VALID_BACKENDS.contains(&backend) {
-        return Err(format!(
-            "Invalid storage backend '{}' (expected 'json' or 'sqlite')",
-            backend
-        ));
-    }
-    db.config.backend = backend.to_string();
-    Ok(())
 }

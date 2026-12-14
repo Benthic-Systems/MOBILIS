@@ -53,7 +53,7 @@ list), and a right-hand details panel.
 | Active filters | Removable chips for every sidebar/quick filter (series, artist, collection, wiki, tag, favorite, rating, content, type, stars), like the browser's `.active-filters`. |
 | Center | Scrollable card grid (190-point cards: thumbnail, favorite/video/rating badges, title, artist • series, up to three mini tags, stars, quick-favorite) or a compact list view. Empty results show a centered empty state. |
 | Right details panel | Selected item's title and file line; content-rating pills; clickable 5-star rating + numeric field; Favorite checkbox; Title/Artist/Fandom fields; comma-separated tag editor with live colored category chips; Note; Source URL/Handle/Author/Text/Path; the stored file path; the item id; **📂 Show in folder** and a primary **Save** button. The **×** in the header closes it. |
-| Windows | **Duplicates** lists exact and near-duplicate groups from `media::find_duplicate_groups` (click a name to select it); **Settings** shows the archive root, backend and counts, and points at the browser dashboard for editing. |
+| Windows | **Add media** (drag & drop, folder scan, metadata defaults), **Settings** (editable archive root/template/defaults/duplicate handling/backend/SauceNAO key), **Duplicates** (exact and near groups from `media::find_duplicate_groups`; click a name to select it). |
 
 ## Search: how it maps to the real `search::filter_items`
 
@@ -134,10 +134,10 @@ Sorting is stable; `newest` is not a special branch, it just lands in the
    `data/archive.json`.
 
 These are the same synchronous primitives `store::save_data` uses, so the
-on-disk schema is identical. `config.json` is not rewritten (the GUI has no
-settings editor). The result is `Saved N items` or `Could not save archive: …`
-in the top bar. Note that Save writes only metadata — no media files are moved,
-deleted or rewritten.
+on-disk schema is identical. The Settings window persists `config.json`
+separately (`desktop_settings::save`). The result is `Saved N items` or
+`Could not save archive: …` in the top bar. Note that Save writes only
+metadata — no media files are moved, deleted or rewritten.
 
 **Rescan** calls `store::load_state()` again (re-reading config + archive),
 prunes cached textures for ids no longer present, clears the selection if it is
@@ -173,11 +173,9 @@ Deleting `data/thumbs` forces a rebuild in server mode.
   `data/archive.db`; there is no cross-process file lock, so last-writer-wins can
   silently lose edits. Close the minimized server window before launching the
   desktop app, and vice versa.
-- The native GUI has **no delete action**; deleting an entry is only possible in
-  the browser UI, where `DELETE /api/items/{id}` (rust-backend-api.md §4.1)
-  removes the metadata record and **keeps the file** unless the optional
-  `{"deleteFile":true}` / *Delete file too* is used — the README's *Data safety*
-  rule. Save and Rescan never touch media files.
+- The native GUI's bulk delete removes metadata records only: files on disk are
+  always kept, like the browser's default `DELETE /api/items/{id}` without
+  `deleteFile`. Save and Rescan never touch media files.
 - Unsaved detail edits are lost on Rescan or window close; Save on explicit user
   action. Every Save invokes the rolling backup rotation (hourly gap, 20 kept)
   into `data/backups` before writing metadata.
@@ -216,24 +214,18 @@ are cached:
 ## Feature parity (browser UI only — future work)
 
 The native window can browse, facet-filter, search, sort, switch grid/list,
-edit the selected item's fields, Save, Rescan, show a file in Explorer, and
-inspect duplicates. The following browser/server features are **not yet** in
-the native GUI:
+edit the selected item's fields, Save, Rescan, show a file in Explorer, inspect
+duplicates, import media (drag & drop or folder scan), edit settings, run bulk
+actions, manage collections and edit wiki entries, and preview full-size
+images. The following browser/server features are **not yet** in the native
+GUI:
 
-- [ ] **Imports** — Add media / drag & drop, folder scan, Link (Twitter/X), URL
-      / downloader imports
-- [ ] **Settings editing** — archive root, folder template, tag categories,
-      duplicate handling, JSON ↔ SQLite backend, SauceNAO key (the window shows
-      them read-only)
-- [ ] **Bulk ops** — bulk mode: add/remove tags, set ratings, add to
-      collections, delete entries
+- [ ] **Link / URL imports** — Link (Twitter/X) resolution and downloader-based
+      URL imports (`gallery-dl` / `yt-dlp`) still need the async network path
+- [ ] **Video playback** — video items show a placeholder; only images preview
 - [ ] **Duplicates scanning** — the report is shown, but "Fingerprint missing
       images" is not wired up
 - [ ] **SauceNAO** — "Find source" reverse-image search
 - [ ] **Danbooru API** — the read-only `/danbooru/v1/posts.json` HTTP API exists
       only in server mode; desktop mode opens no port
-- [ ] **Collections / wiki editing** — collection CRUD and membership, wiki
-      page editing (aliases, implications, links)
-- [ ] **Media & file ops** — full-size image/video playback, reorganize/rename,
-      backup download and JSON/CSV export/import
 - [ ] **UI polish** — autocomplete/typeahead, tag suggestions in editors

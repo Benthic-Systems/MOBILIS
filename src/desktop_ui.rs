@@ -1275,6 +1275,23 @@ impl DesktopApp {
                                         Err(err) => self.error = Some(err),
                                     }
                                 }
+                                if let Some(selected) = self.selected_id.clone() {
+                                    if ui.small_button("Add selected").clicked() {
+                                        let changed =
+                                            crate::desktop_curation::set_collection_members(
+                                                &mut self.db,
+                                                &id,
+                                                &[selected],
+                                                true,
+                                            );
+                                        if changed > 0 {
+                                            self.save();
+                                            self.db_revision += 1;
+                                            self.status =
+                                                Some("Added to collection".to_string());
+                                        }
+                                    }
+                                }
                             });
                         }
 

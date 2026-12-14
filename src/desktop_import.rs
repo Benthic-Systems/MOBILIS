@@ -12,7 +12,7 @@
 //! window has neither. Imported items keep `phash: None` and the GUI's
 //! on-demand thumbnail decoding only finds files already in `data/thumbs`.
 
-use std::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
@@ -260,6 +260,12 @@ fn import_one(
         &mut db.config,
         dirty,
     );
+    // Fill the thumbnail cache synchronously so the new item shows up in the
+    // window right away (videos still need ffmpeg + the async server queue).
+    if item.kind != "video" && !item.mime.starts_with("video/") {
+        let thumb = crate::paths::thumb_dir().join(format!("{}.jpg", item.id));
+        crate::media::write_image_thumb(&full, &thumb);
+    }
     db.items.insert(0, item);
     ensure_wiki_for_item(db, &meta_value, &json!({}));
     Ok(Outcome::Imported)

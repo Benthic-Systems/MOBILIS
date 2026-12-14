@@ -178,7 +178,10 @@ pub async fn spawn_thumb_batch(jobs: &[(PathBuf, PathBuf)]) {
 /// writeThumb from scripts/make-thumbs.ps1: longest side <= 400, bicubic-ish
 /// resize composited onto a white background, JPEG quality 82. Broken or
 /// unsupported files are skipped silently.
-fn write_image_thumb(src: &Path, dst: &Path) {
+///
+/// `pub(crate)` so the native import path can fill `data/thumbs` synchronously
+/// without duplicating the resize/composite logic.
+pub(crate) fn write_image_thumb(src: &Path, dst: &Path) {
     let img = match image::open(src) {
         Ok(img) => img,
         Err(_) => return,
