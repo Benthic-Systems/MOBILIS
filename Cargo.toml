@@ -21,7 +21,7 @@ url = "2"
 
 # Native desktop GUI.
 eframe = "0.29.1"
-egui = "0.29.1"
+egui = "0.38.0"
 
 [target.'cfg(windows)'.build-dependencies]
 # Embed the brand icon as an executable resource (see build.rs).
