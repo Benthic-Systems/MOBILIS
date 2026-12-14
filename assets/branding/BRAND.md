@@ -271,7 +271,7 @@ UI is a small code follow-up, not a data change.
 | `danger` | `#ff5c7a` | Explicit rating, destructive confirmations; 5.72:1 on panel |
 | `safe` | `#4ecb8f` | Safe rating; 8.32:1 on panel |
 
-### Light theme — "pearl-light" (proposed secondary; **not contrast-checked yet**, not shipped)
+### Light theme — "pearl-light" (proposed secondary; contrast-checked on white, not shipped)
 
 | Token | Hex | Role |
 |---|---|---|
@@ -290,6 +290,12 @@ UI is a small code follow-up, not a data change.
 | `star-off` | `#bccbc7` | Empty star |
 | `danger` | `#b62647` | Explicit / destructive |
 | `safe` | `#187953` | Safe |
+
+Measured contrast on white (WCAG 2.1, 2026-12-14): text 18.33:1, secondary
+7.76:1, tertiary 4.78:1, accent 4.87:1, accent ink 7.85:1, tag hues 5.13-5.98:1,
+gold 5.93:1, danger 6.26:1, safe 5.39:1. Only `star-off` (1.68:1) and `border`
+(1.47:1) are below text contrast, and both are decorative by design. Still to do
+before shipping: check the tag chips visually on real surfaces.
 
 ### Semantic lock — tag categories (must stay distinct)
 
@@ -612,8 +618,9 @@ via `include_bytes!` and setting the Windows executable icon from
 
 1. Confirm the embedded fonts and icon render in a screenshot of the running
    window; this document does not claim the final visual result is verified.
-2. Check the pearl-light theme in §4. It is still **not contrast-checked** and
-   is not shipped; check light-theme tag contrast on real chips too.
+2. Check the pearl-light theme in §4 on real chips. Its contrast is now
+   measured on white (all text and tag colors are at least 4.5:1; `star-off` and
+   `border` are decorative), but it is still not shipped.
 3. Resolve the smaller uncertainties: Windows taskbar title truncation,
    `restore_backup` semantics, `visuals.widgets.open` on the pinned egui version,
    and link-button behavior.

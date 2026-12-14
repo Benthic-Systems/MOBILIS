@@ -61,7 +61,7 @@
     },
     "pearl-light": {
       "type": "light",
-      "status": "proposed secondary theme; not contrast-checked yet, not shipped",
+      "status": "contrast-checked on white (2026-12-14); proposed secondary theme, not shipped",
       "tokens": {
         "app-bg": "#f4f7f6",
         "sidebar-bg": "#e9f0ee",
@@ -148,6 +148,25 @@
       "gold-on-panel": "11.06:1",
       "safe-on-panel": "8.32:1",
       "danger-explicit-on-panel": "5.72:1"
+    },
+    "light": {
+      "text-on-app-bg": "17.01:1",
+      "text-on-panel": "18.33:1",
+      "secondary-on-panel": "7.76:1",
+      "tertiary-on-panel": "4.78:1",
+      "accent-on-white": "4.87:1",
+      "accent-on-app-bg": "4.52:1",
+      "accent-ink-on-white": "7.85:1",
+      "white-on-accent": "4.87:1",
+      "tag-artist-on-white": "5.65:1",
+      "tag-copyright-on-white": "5.98:1",
+      "tag-character-on-white": "5.13:1",
+      "tag-general-on-white": "5.69:1",
+      "gold-on-white": "5.93:1",
+      "danger-on-white": "6.26:1",
+      "safe-on-white": "5.39:1",
+      "star-off-on-white": "1.68:1 (decorative only)",
+      "border-on-white": "1.47:1 (decorative only)"
     }
   }
 }
