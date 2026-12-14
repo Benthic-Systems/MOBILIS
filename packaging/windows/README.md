@@ -76,5 +76,43 @@ checks that the pushed tag is exactly `v<that version>`, then calls ISCC with
 `MOBILIS-setup-2.0.0-rc.1.exe`, and `mobilis-2.0.0-rc.1-portable.zip`. The
 release is published with `prerelease: true` for `rc` tags.
 
+## Optional Authenticode signing
+
+The `Release` workflow signs automatically once both repository secrets are
+set; while they are absent the signing steps are skipped and the output is the
+same unsigned build as before:
+
+- `WINDOWS_SIGNING_PFX_BASE64` — base64 text of the code-signing `.pfx`
+  (private key included).
+- `WINDOWS_SIGNING_PFX_PASSWORD` — password for that `.pfx`.
+
+Create the base64 value from a PFX with PowerShell, then paste it into the
+secret (one line, never committed):
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\mobilis-signing.pfx")) | Set-Clipboard
+```
+
+CI decodes it to a temp file under `RUNNER_TEMP`, signs
+`target\release\mobilis.exe` before staging it into the portable ZIP and before
+Inno Setup compiles the installer, then signs `MOBILIS-setup-<version>.exe`, and
+deletes the temp PFX. Both use `signtool` (from the Windows SDK) with a SHA-256
+file digest and the RFC 3161 timestamp server `http://timestamp.digicert.com`:
+
+```
+signtool sign /f <pfx> /p <password> /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 <file>
+```
+
+An **EV** certificate builds SmartScreen reputation faster than an **OV**
+certificate, but a fresh certificate of either kind still shows *"Windows
+protected your PC"* until reputation accumulates — signing is not an instant
+pass. Always verify the publisher under **Properties → Digital Signatures** and
+the hashes in `SHA256SUMS.txt`.
+
+**Manual fallback:** when the secrets are unavailable, sign the built exe with
+`signtool` (command above), rebuild the installer so it embeds that signed exe,
+then sign `MOBILIS-setup-<version>.exe` the same way. Regenerate
+`SHA256SUMS.txt` after signing.
+
 See [DOCUMENTATION/installer.md](../../DOCUMENTATION/installer.md) for the
 user-facing guide and the pre-release / stable release checklists.

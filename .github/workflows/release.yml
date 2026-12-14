@@ -34,9 +34,16 @@ jobs:
   release:
     name: Build and publish Windows release
     runs-on: windows-latest
+    # Optional Authenticode signing. Secrets are mapped to job-level env so a
+    # step-level `if:` can read them (the `secrets` context is NOT available in
+    # `if:`). Unset secrets resolve to empty strings, so the signing steps are
+    # skipped and the release is identical to today's unsigned build.
+    env:
+      SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+      SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
     steps:
       - name: Check out the tagged commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -58,6 +65,45 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --locked
+
+      # Optional signing. All three steps below are skipped (green) until the
+      # secrets are set. The exe is signed in target\release BEFORE it is staged
+      # into the portable ZIP and before Inno Setup embeds it, so every artifact
+      # contains the same signed binary.
+      - name: Locate signtool (only when signing is configured)
+        if: env.SIGNING_PFX != ''
+        shell: pwsh
+        run: |
+          $tool = Get-Command signtool -ErrorAction SilentlyContinue
+          if ($tool) {
+            $path = $tool.Source
+          }
+          else {
+            $found = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter 'signtool.exe' -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -like '*\x64\*' } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+            if (-not $found) { throw 'signtool.exe not found in the Windows SDK; cannot sign' }
+            $path = $found.FullName
+          }
+          Write-Host "Using signtool: $path"
+          "SIGNTOOL=$path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Sign mobilis.exe (optional)
+        if: env.SIGNING_PFX != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'mobilis-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX))
+            $exe = (Resolve-Path 'target\release\mobilis.exe').Path
+            & $env:SIGNTOOL sign /f $pfx /p $env:SIGNING_PFX_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed to sign mobilis.exe (exit $LASTEXITCODE)" }
+            Write-Host 'Signed target\release\mobilis.exe'
+          }
+          finally {
+            if (Test-Path $pfx) { Remove-Item $pfx -Force }
+          }
 
       - name: Install Inno Setup 6
         shell: pwsh
@@ -89,6 +135,23 @@ jobs:
           if (Test-Path $icon) { $defines += "/DIconFile=$((Resolve-Path $icon).Path)" }
           & $env:ISCC @defines "/O$outputDir" 'packaging\windows\mobilis.iss'
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      # Sign the compiled installer after Inno Setup and before checksums/upload.
+      - name: Sign installer (optional)
+        if: env.SIGNING_PFX != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'mobilis-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX))
+            $setup = (Resolve-Path "MOBILIS-setup-${env:APP_VERSION}.exe").Path
+            & $env:SIGNTOOL sign /f $pfx /p $env:SIGNING_PFX_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $setup
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed to sign the installer (exit $LASTEXITCODE)" }
+            Write-Host "Signed $setup"
+          }
+          finally {
+            if (Test-Path $pfx) { Remove-Item $pfx -Force }
+          }
 
       - name: Compute SHA256SUMS.txt
         shell: pwsh

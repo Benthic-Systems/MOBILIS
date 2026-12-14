@@ -80,16 +80,30 @@ the included `README.txt` for details.
 ## SmartScreen and code signing (honest status)
 
 Windows may show *"Windows protected your PC"* / SmartScreen, or label the
-download as from an "unknown publisher". **These builds are currently
-unsigned**: the project does not yet have a code-signing certificate, so there
-is no publisher identity to verify. This is expected, not a sign of malware.
+download as from an "unknown publisher".
 
-To run an unsigned build: **More info → Run anyway**. Verify the SHA-256
-checksum from `SHA256SUMS.txt` against your download first, and only download
-from the official Releases page.
+- **Unsigned builds (no signing secrets configured):** there is no publisher
+  identity to verify, so this warning is expected and is not a sign of malware.
+  To run one: **More info → Run anyway**. Verify the SHA-256 checksum from
+  `SHA256SUMS.txt` against your download first, and only download from the
+  official Releases page.
+- **Signed builds (maintainer has configured the secrets below):** the
+  `mobilis.exe` in every artifact and the `MOBILIS-setup-<version>.exe`
+  installer are Authenticode-signed with a SHA-256 digest and an RFC 3161
+  timestamp. Windows then shows the certificate's publisher name instead of
+  "unknown publisher".
 
-Signing is a planned future step; see the maintainer section below. Until a
-certificate is configured, the warning will remain.
+**A fresh certificate still warns.** SmartScreen reputation belongs to the
+certificate and grows with the number of signed downloads Windows has seen — it
+is not an instant consequence of having a valid signature. A newly issued
+certificate, even an EV one, will keep showing *"Windows protected your PC"*
+until reputation builds; an EV certificate typically shortens that period, an
+OV certificate takes longer. You can confirm the publisher and signature under
+**Properties → Digital Signatures** in the meantime, and should always check
+`SHA256SUMS.txt`.
+
+Manual signing is the fallback when CI secrets are unavailable; see the
+maintainer section at the end of this document.
 
 ---
 
@@ -133,20 +147,59 @@ After the rc has been validated:
 The same `packaging/windows/mobilis.iss` and workflow serve both cases: only
 the version string changes.
 
-## Maintainer: optional code signing (not configured)
+## Maintainer: optional code signing (automatic once configured)
 
-No signing secrets are wired into the workflow today, so every artifact is
-unsigned and SmartScreen will warn as described above. When a certificate is
-available, the intended path is:
+Signing is wired into `.github/workflows/release.yml` as an optional step. It
+turns on by itself as soon as both repository secrets are set, and changes
+nothing when they are absent — the signing steps are simply skipped and the
+build stays green:
 
-- Store the base64-encoded PFX in a secret named `WINDOWS_SIGNING_PFX_BASE64`
-  and its password in `WINDOWS_SIGNING_PFX_PASSWORD` (names only — do not add
-  the secrets here).
-- Decode the PFX into a temporary file in CI and sign `mobilis.exe` with
-  `signtool sign /f <pfx> /p <password> /tr <RFC3161 timestamp URL> /fd SHA256`,
-  and sign the generated `MOBILIS-setup-<version>.exe` the same way. Ideally
-  the setup exe embeds a signed `mobilis.exe` (Inno Setup `SignTool` can do
-  this), so both layers carry the publisher identity.
-- Remove the temporary PFX in CI and keep the secret values out of logs.
+- `WINDOWS_SIGNING_PFX_BASE64` — the base64 text of the code-signing `.pfx`
+  (including its private key).
+- `WINDOWS_SIGNING_PFX_PASSWORD` — the password for that `.pfx`.
 
-Until that is implemented, document the unsigned status in release notes.
+Produce the base64 value from a PFX on the machine that holds it, then paste it
+into the secret (do not commit it; keep it on one line):
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\mobilis-signing.pfx")) | Set-Clipboard
+```
+
+In CI the workflow decodes the PFX into a temporary file under `RUNNER_TEMP`,
+signs `target\release\mobilis.exe` **before** it is staged into the portable ZIP
+and before Inno Setup embeds it, then signs `MOBILIS-setup-<version>.exe`, and
+deletes the temporary PFX at the end of each signing step. Both signatures use
+`signtool` from the Windows SDK (the workflow locates it on the runner):
+
+```
+signtool sign /f <pfx> /p <password> /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 <file>
+```
+
+The RFC 3161 timestamp server is `http://timestamp.digicert.com`; the timestamp
+keeps the signature valid after the certificate expires. DigiCert is an example
+here — any reachable RFC 3161 timestamp authority works.
+
+**Certificate choice:** an **EV** code-signing certificate gives the fastest
+SmartScreen reputation build-up (and is stored on hardware); an **OV**
+certificate is cheaper but reputation accumulates more slowly. Either way, a
+brand-new certificate still triggers *"Windows protected your PC"* until enough
+signed downloads have been seen by Windows — signing is not an instant
+exemption. Verify the publisher name and signature in **Properties → Digital
+Signatures**, and check `SHA256SUMS.txt`, regardless.
+
+**Manual fallback:** if the secrets cannot be configured (for example, the
+certificate lives on an offline token), sign locally after building. Sign the
+built exe first, rebuild the installer so it embeds the signed exe, then sign
+the installer:
+
+```powershell
+signtool sign /f C:\path\to\mobilis-signing.pfx /p "<password>" /fd SHA256 `
+  /tr http://timestamp.digicert.com /td SHA256 target\release\mobilis.exe
+# Rebuild the installer with ISCC so it embeds the signed exe, then:
+signtool sign /f C:\path\to\mobilis-signing.pfx /p "<password>" /fd SHA256 `
+  /tr http://timestamp.digicert.com /td SHA256 MOBILIS-setup-<version>.exe
+```
+
+Regenerate `SHA256SUMS.txt` after signing, and keep the PFX and password out of
+the repository. Until secrets are configured, keep documenting the unsigned
+status in release notes.
