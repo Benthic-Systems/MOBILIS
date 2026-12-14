@@ -80,3 +80,13 @@ those paths.
 
 `config.json`, `data/`, `archive/`, `target/`, `*.exe` and `audit-reports/` are
 gitignored. Keep it that way.
+
+## Releases
+
+Windows releases are built by the tag-driven `.github/workflows/release.yml`,
+which produces a per-user Inno Setup installer, a portable ZIP and
+`SHA256SUMS.txt`. A stable version is preceded by release candidates
+(`1.0.0-rc.1`, ...). The version is `[package].version` in `Cargo.toml`; the tag
+must be exactly `v` plus that string, suffix included. The install guide and
+the full pre-release / stable release checklists are in
+[DOCUMENTATION/installer.md](DOCUMENTATION/installer.md).

@@ -1,15 +1,21 @@
-# MOBILIS — Windows release (tag-driven)
+# MOBILIS - Windows pre-release (tag-driven)
 #
-# Release checklist (done by a human, before this workflow runs):
-#   1. Bump `version` in Cargo.toml.
+# This workflow is used for release candidates first (e.g. v1.0.0-rc.1) and
+# later for the stable tag (e.g. v1.0.0). See DOCUMENTATION/installer.md.
+#
+# Human checklist before this workflow runs:
+#   1. Bump `version` in Cargo.toml to the FULL version, including the
+#      pre-release suffix (e.g. 1.0.0-rc.1). Do not strip the suffix.
 #   2. Add the matching entry to CHANGELOG.md.
-#   3. Commit and push those changes to the default branch.
-#   4. Tag the release: git tag vX.Y.Z  (tag must match the Cargo.toml version).
-#   5. Push the tag:    git push origin vX.Y.Z
+#   3. Commit and push those changes to main.
+#   4. Tag on main: git tag v1.0.0-rc.1  (tag must be "v" + Cargo.toml version).
+#   5. Push the tag: git push origin v1.0.0-rc.1
 #
-# Pushing a `v*` tag triggers this workflow. It never creates the tag itself:
-# it builds mobilis.exe on windows-latest, computes its SHA-256 checksum,
-# and attaches both files to a GitHub Release for that already-pushed tag.
+# Pushing a `v*` tag triggers this workflow. It never creates the tag itself.
+# The version is read from Cargo.toml (not parsed off the tag) and passed to
+# Inno Setup in full, including any -rc suffix, so the installer filename and
+# the portable ZIP filename match the Cargo version exactly.
+# Pre-release (rc) tags are published with `prerelease: true`.
 
 name: Release
 
@@ -20,6 +26,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   release:
@@ -32,21 +41,86 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # Single source of truth: Cargo.toml. The -rc.N suffix is preserved.
+      - name: Resolve and validate version from Cargo.toml
+        shell: pwsh
+        run: |
+          $manifest = Get-Content 'Cargo.toml' -Raw
+          $match = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"')
+          if (-not $match.Success) { throw 'Could not read [package].version from Cargo.toml' }
+          $version = $match.Groups[1].Value
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -ne "v$version") {
+            throw "Tag '$tag' does not match Cargo.toml version '$version' (expected 'v$version')"
+          }
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Building version $version for tag $tag"
+
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Compute SHA-256 checksum
+      - name: Install Inno Setup 6
         shell: pwsh
         run: |
-          $hash = (Get-FileHash -Algorithm SHA256 -Path 'target\release\mobilis.exe').Hash.ToLowerInvariant()
-          "$hash  mobilis.exe" | Out-File -FilePath 'mobilis.exe.sha256' -Encoding ascii -NoNewline
+          choco install innosetup -y --no-progress
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "$env:ProgramFiles\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw 'ISCC.exe not found after installing Inno Setup' }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Stage portable build
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'mobilis-portable'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item 'target\release\mobilis.exe' (Join-Path $stage 'mobilis.exe')
+          Copy-Item 'packaging\windows\PORTABLE-README.txt' (Join-Path $stage 'README.txt')
+          Copy-Item 'target\release\mobilis.exe' 'mobilis.exe' -Force
+          $zip = "mobilis-${env:APP_VERSION}-portable.zip"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'target\release\mobilis.exe').Path
+          $outputDir = (Get-Location).Path
+          $defines = @("/DAppVersion=${env:APP_VERSION}", "/DMyAppExePath=$exe")
+          $icon = 'assets\branding\icon\mobilis.ico'
+          if (Test-Path $icon) { $defines += "/DIconFile=$((Resolve-Path $icon).Path)" }
+          & $env:ISCC @defines "/O$outputDir" 'packaging\windows\mobilis.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Compute SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $files = @(
+            'mobilis.exe',
+            "MOBILIS-setup-${env:APP_VERSION}.exe",
+            "mobilis-${env:APP_VERSION}-portable.zip"
+          )
+          $lines = foreach ($file in $files) {
+            if (-not (Test-Path $file)) { throw "Missing artifact: $file" }
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLowerInvariant()
+            "$hash  $file"
+          }
+          $lines | Out-File -FilePath 'SHA256SUMS.txt' -Encoding ascii
 
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$env:GITHUB_REF_NAME" `
-            'target\release\mobilis.exe' 'mobilis.exe.sha256' `
-            --title "$env:GITHUB_REF_NAME" `
-            --generate-notes
+          $assets = @(
+            'mobilis.exe',
+            "MOBILIS-setup-${env:APP_VERSION}.exe",
+            "mobilis-${env:APP_VERSION}-portable.zip",
+            'SHA256SUMS.txt'
+          )
+          $isPrerelease = $env:GITHUB_REF_NAME -match '-rc'
+          $ghArgs = @('release', 'create', $env:GITHUB_REF_NAME) + $assets
+          $kind = if ($isPrerelease) { 'release candidate' } else { 'stable' }
+          $ghArgs += @('--title', "$env:GITHUB_REF_NAME ($kind)")
+          if ($isPrerelease) { $ghArgs += '--prerelease' }
+          $ghArgs += '--generate-notes'
+          & gh @ghArgs
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
