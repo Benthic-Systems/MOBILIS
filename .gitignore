@@ -10,3 +10,6 @@ Thumbs.db
 desktop.ini
 .DS_Store
 *.log
+
+# Local audit reports (not part of the app)
+/audit-reports/
