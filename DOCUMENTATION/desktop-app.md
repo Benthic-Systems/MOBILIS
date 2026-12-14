@@ -217,14 +217,13 @@ The native window can browse, facet-filter, search, sort, switch grid/list,
 edit the selected item's fields, Save, Rescan, show a file in Explorer, inspect
 duplicates, import media (drag & drop or folder scan), import from a Link
 (Twitter/X or any URL: fetch a preview, pick media, fill metadata), edit
-settings, run bulk actions, manage collections and edit wiki entries, and
-preview full-size images. Network work (link resolution and media downloads)
-runs on main's Tokio runtime from a background channel, so the window never
-blocks. The following browser/server features are **not yet** in the native
-GUI:
+settings, run bulk actions, manage collections and edit wiki entries, preview
+full-size images, and run a SauceNAO "Find source" search. Network work (link
+resolution, media downloads and SauceNAO) runs on main's Tokio runtime from a
+background channel, so the window never blocks. The following browser/server
+features are **not yet** in the native GUI:
 
 - [ ] **Video playback** — video items show a placeholder; only images preview
-- [ ] **SauceNAO** — "Find source" reverse-image search
 - [ ] **Danbooru API** — the read-only `/danbooru/v1/posts.json` HTTP API exists
       only in server mode; desktop mode opens no port
 - [ ] **UI polish** — autocomplete/typeahead, tag suggestions in editors

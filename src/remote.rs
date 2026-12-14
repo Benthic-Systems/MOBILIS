@@ -1792,6 +1792,72 @@ fn state_default_fandom(state: &AppState) -> String {
 /* POST /api/find-source — server.js L2587-2642                        */
 /* ------------------------------------------------------------------ */
 
+/// Reverse-image search for the native window: the same SauceNAO request the
+/// HTTP handler builds, returning the raw upstream JSON to shape in the UI.
+pub(crate) async fn saucenao_lookup(
+    file: &Path,
+    filename: &str,
+    mime: &str,
+    api_key: &str,
+) -> Result<Value, String> {
+    let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+    let boundary = format!("----MOBILIS{}", rand_hex(8));
+    let mut parts: Vec<MultipartPart> = vec![
+        MultipartPart::File {
+            name: "file".to_string(),
+            filename: filename.to_string(),
+            mime: if mime.is_empty() {
+                "image/jpeg".to_string()
+            } else {
+                mime.to_string()
+            },
+            bytes,
+        },
+        MultipartPart::Text {
+            name: "output_type".to_string(),
+            value: "2".to_string(),
+        },
+        MultipartPart::Text {
+            name: "numres".to_string(),
+            value: "6".to_string(),
+        },
+    ];
+    if !api_key.is_empty() {
+        parts.push(MultipartPart::Text {
+            name: "api_key".to_string(),
+            value: api_key.to_string(),
+        });
+    }
+    let payload = build_multipart(&boundary, &parts);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let response = client
+        .post("https://saucenao.com/search.php")
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(payload)
+        .send()
+        .await
+        .map_err(|error| app_error_message(&saucenao_error(&error)))?;
+    let upstream_ok = response.status().is_success();
+    let upstream_status = response.status().as_u16();
+    let text = response
+        .text()
+        .await
+        .map_err(|error| app_error_message(&saucenao_error(&error)))?;
+    serde_json::from_str(&text).map_err(|_| {
+        if upstream_ok {
+            "SauceNAO returned an unexpected response.".to_string()
+        } else {
+            format!("SauceNAO request failed (HTTP {upstream_status}).")
+        }
+    })
+}
+
 /// POST /api/find-source — SauceNAO reverse search, server.js L2587-2642.
 pub async fn find_source(state: &AppState, _query: &Query, req: Request<Body>) -> Response<Body> {
     let body = match read_json_body(req.into_body(), JSON_BODY_LIMIT).await {

@@ -351,6 +351,10 @@ enum JobResult {
         code: Option<i32>,
         tail: String,
     },
+    Sauce {
+        id: String,
+        result: Result<Value, String>,
+    },
 }
 
 /// State of the native Link import window.
@@ -481,6 +485,9 @@ struct DesktopApp {
     jobs_rx: std::sync::mpsc::Receiver<JobResult>,
     /// Fingerprint jobs still running in the background thread.
     phash_pending: usize,
+    /// SauceNAO state: a lookup is in flight, and the last results.
+    sauce_loading: bool,
+    sauce_results: Option<(String, Value)>,
     /// Bulk selection mode and its controls.
     select_mode: bool,
     selected_ids: HashSet<String>,
@@ -554,6 +561,8 @@ impl DesktopApp {
             jobs_tx,
             jobs_rx,
             phash_pending: 0,
+            sauce_loading: false,
+            sauce_results: None,
             select_mode: false,
             selected_ids: HashSet::new(),
             bulk_tags: String::new(),
@@ -2169,6 +2178,7 @@ impl DesktopApp {
                     let mut save_clicked = false;
                     let mut reveal_path = None;
                     let mut open_path = None;
+                    let mut sauce_request = None;
                     if let Some(id) = selected_id {
                         if let Some(item) = self.db.items.iter_mut().find(|item| item.id == id) {
                             ui.label(
@@ -2256,6 +2266,14 @@ impl DesktopApp {
                                 if ui.button("Open").clicked() {
                                     open_path = Some(item.path.clone());
                                 }
+                                if ui.button("Find source").clicked() {
+                                    sauce_request = Some((
+                                        item.id.clone(),
+                                        item.path.clone(),
+                                        item.filename.clone(),
+                                        item.mime.clone(),
+                                    ));
+                                }
                                 if ui
                                     .add(
                                         egui::Button::new(
@@ -2286,6 +2304,30 @@ impl DesktopApp {
                     }
                     if let Some(path) = open_path {
                         self.open_file(&path);
+                    }
+                    if let Some((id, stored, filename, mime)) = sauce_request {
+                        let is_image = self
+                            .db
+                            .items
+                            .iter()
+                            .find(|item| item.id == id)
+                            .map(|item| {
+                                item.kind == "image" || item.mime.starts_with("image/")
+                            })
+                            .unwrap_or(false);
+                        if !is_image {
+                            self.error =
+                                Some("Only images can be reverse-searched.".to_string());
+                        } else {
+                            let root = paths::resolve_archive_root(&self.db.config);
+                            match paths::from_stored_path(&root, &stored) {
+                                Ok(full) => self.spawn_sauce(ctx, id, full, filename, mime),
+                                Err(err) => {
+                                    self.error =
+                                        Some(format!("Could not resolve stored path: {err}"))
+                                }
+                            }
+                        }
                     }
                 });
             });
@@ -2828,6 +2870,13 @@ impl DesktopApp {
                     }
                     self.url_dialog = None;
                 }
+                JobResult::Sauce { id, result } => {
+                    self.sauce_loading = false;
+                    match result {
+                        Ok(value) => self.sauce_results = Some((id, value)),
+                        Err(err) => self.error = Some(format!("SauceNAO: {err}")),
+                    }
+                }
             }
         }
         if finish_import {
@@ -3253,11 +3302,135 @@ impl DesktopApp {
         });
     }
 
+    /// Run a SauceNAO reverse-image search on the tokio runtime.
+    fn spawn_sauce(
+        &mut self,
+        ctx: &egui::Context,
+        id: String,
+        file: PathBuf,
+        filename: String,
+        mime: String,
+    ) {
+        let Some(runtime) = self.runtime.clone() else {
+            self.error = Some("Find source needs the async runtime".to_string());
+            return;
+        };
+        let api_key = self.db.config.saucenaoApiKey.clone();
+        let tx = self.jobs_tx.clone();
+        let ctx = ctx.clone();
+        self.sauce_loading = true;
+        runtime.spawn(async move {
+            let result = crate::remote::saucenao_lookup(&file, &filename, &mime, &api_key).await;
+            let _ = tx.send(JobResult::Sauce { id, result });
+            ctx.request_repaint();
+        });
+    }
+
+    /// SauceNAO results for the last search.
+    fn sauce_window(&mut self, ctx: &egui::Context) {
+        let Some((id, value)) = self.sauce_results.clone() else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Find source")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                let title = self
+                    .db
+                    .items
+                    .iter()
+                    .find(|item| item.id == id)
+                    .map(display_title)
+                    .unwrap_or_else(|| id.clone());
+                ui.label(RichText::new(title).strong());
+                if let Some(message) = value.get("header").and_then(|header| header.get("message")).filter(|v| !v.is_null()) {
+                    ui.colored_label(DANGER, jsutil::js_to_string(message));
+                }
+                let results = value
+                    .get("results")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if results.is_empty() {
+                    ui.label("No results.");
+                }
+                egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                    for result in &results {
+                        let header = result.get("header").unwrap_or(&Value::Null);
+                        let data = result.get("data").unwrap_or(&Value::Null);
+                        let similarity = header
+                            .get("similarity")
+                            .map(jsutil::js_to_string)
+                            .unwrap_or_default();
+                        let index = header
+                            .get("index_name")
+                            .map(jsutil::js_to_string)
+                            .unwrap_or_default();
+                        let title = data
+                            .get("title")
+                            .or_else(|| data.get("jp_name"))
+                            .map(jsutil::js_to_string)
+                            .unwrap_or_default();
+                        let artist = data
+                            .get("artist")
+                            .or_else(|| data.get("member_name"))
+                            .or_else(|| data.get("creator"))
+                            .map(jsutil::js_to_string)
+                            .unwrap_or_default();
+                        let source = data
+                            .get("source")
+                            .map(jsutil::js_to_string)
+                            .unwrap_or_default();
+                        let ext = data
+                            .get("ext_url")
+                            .or_else(|| data.get("member_url"))
+                            .map(jsutil::js_to_string)
+                            .unwrap_or_default();
+                        egui::Frame::none()
+                            .fill(PANEL)
+                            .stroke(egui::Stroke::new(1.0_f32, BORDER))
+                            .rounding(10.0)
+                            .inner_margin(vec2(10.0, 8.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{similarity}%"))
+                                            .strong()
+                                            .color(ACCENT),
+                                    );
+                                    ui.label(RichText::new(index).size(10.0).color(MUTED_2));
+                                });
+                                if !title.is_empty() {
+                                    ui.label(RichText::new(title).strong());
+                                }
+                                if !artist.is_empty() {
+                                    ui.label(RichText::new(artist).size(11.0).color(MUTED));
+                                }
+                                if !source.is_empty() {
+                                    ui.hyperlink_to(&source, &source);
+                                }
+                                if !ext.is_empty() {
+                                    ui.hyperlink_to(&ext, &ext);
+                                }
+                            });
+                        ui.add_space(4.0);
+                    }
+                });
+            });
+        if !open {
+            self.sauce_results = None;
+        }
+    }
+
     fn windows(&mut self, ctx: &egui::Context) {
         self.settings_window(ctx);
         self.import_window(ctx);
         self.link_window(ctx);
         self.url_window(ctx);
+        self.sauce_window(ctx);
 
         if self.show_duplicates {
             let mut open = self.show_duplicates;
