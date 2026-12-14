@@ -28,5 +28,11 @@ eframe = "0.29.1"
 egui = "0.29.1"
 
 [profile.release]
-opt-level = 2
-lto = false
+# Release builds trade longer link times (thin LTO, single codegen unit) for a
+# smaller, faster binary; symbols are stripped to keep the shipped exe lean.
+# `panic = "abort"` is deliberately NOT set: the HTTP server relies on catching
+# panics per handler.
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

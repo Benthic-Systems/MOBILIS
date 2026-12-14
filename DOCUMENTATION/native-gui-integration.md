@@ -115,7 +115,7 @@ pub struct Db {
 ```
 No `Clone` derive — clone individual vectors or fields.
 
-Other useful constants in `models.rs`: `CATEGORIES`, `WIKI_TYPES`, `CONTENT_RATINGS`, `IMAGE_EXT`, `VIDEO_EXT`, `MEDIA_EXT`, `THUMB_SUPPORTED_EXT`, `mime_for_ext(&str) -> Option<&'static str>`, `new_uuid() -> String`, `CSV_COLUMNS`.
+Other useful constants in `models.rs`: `CATEGORIES`, `WIKI_TYPES`, `CONTENT_RATINGS`, `VIDEO_EXT`, `MEDIA_EXT`, `THUMB_SUPPORTED_EXT`, `mime_for_ext(&str) -> Option<&'static str>`, `new_uuid() -> String`, `CSV_COLUMNS`.
 
 ## 3. Search / filtering (`C:\MOBILIS\src\search.rs` + `router.rs`)
 

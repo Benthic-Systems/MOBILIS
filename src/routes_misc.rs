@@ -40,7 +40,7 @@ use crate::jsutil::{js_bool, js_slice, js_to_string};
 use crate::media::{queue_phashes, queue_thumbs};
 use crate::models::{mime_for_ext, new_uuid, CATEGORIES, Collection, CONTENT_RATINGS, Item, MEDIA_EXT, VIDEO_EXT, WIKI_TYPES, WikiEntry, WikiLink};
 use crate::normalize::{js_number, make_item, normalize_date, normalize_meta, parse_tags};
-use crate::paths::{backup_dir, data_file, from_stored_path, js_extname, relative_path_for, resolve_archive_root, safe_segment, tokens_for, to_stored_path, unique_destination, Tokens};
+use crate::paths::{backup_dir, data_file, from_stored_path, js_extname, long_path, relative_path_for, resolve_archive_root, safe_segment, tokens_for, to_stored_path, unique_destination, validate_import_destination, Tokens};
 use crate::remote::{file_stem, meta_from_normalized, scan_media_folder, sha256_hex};
 use crate::router::Query;
 use crate::search::{filter_items, locale_cmp};
@@ -111,10 +111,15 @@ pub async fn import(state: &AppState, query: &Query, req: Request<Body>) -> Resp
             Ok(full) => full,
             Err(message) => return AppError::Msg(message).into(),
         };
-        if let Err(error) = tokio::fs::create_dir_all(full.parent().unwrap_or(Path::new("."))).await {
+        // Check the final destination before any directory/file creation.
+        if let Err(message) = validate_import_destination(&root, &full) {
+            return AppError::Msg(message).into();
+        }
+        if let Err(error) = tokio::fs::create_dir_all(long_path(full.parent().unwrap_or(Path::new(".")))).await {
             return AppError::Msg(error.to_string()).into();
         }
-        if let Err(error) = tokio::fs::write(&full, &buffer).await {
+        // `full` stays unprefixed for the item record; only the fs call sees it.
+        if let Err(error) = tokio::fs::write(long_path(&full), &buffer).await {
             return AppError::Msg(error.to_string()).into();
         }
         let mut extra = Map::new();
@@ -144,7 +149,7 @@ pub async fn import_folder(state: &AppState, _query: &Query, req: Request<Body>)
         return json_error(400, "No folder path given");
     }
     let source_path = PathBuf::from(&source);
-    match tokio::fs::metadata(&source_path).await {
+    match tokio::fs::metadata(long_path(&source_path)).await {
         Ok(stat) if stat.is_dir() => {}
         _ => return json_error(400, "Folder not found"),
     }
@@ -176,7 +181,7 @@ pub async fn import_folder(state: &AppState, _query: &Query, req: Request<Body>)
                 continue;
             }
         }
-        let content = match tokio::fs::read(file).await {
+        let content = match tokio::fs::read(long_path(file)).await {
             Ok(content) => content,
             Err(error) => {
                 errors.push(json!({ "file": file_string, "error": error.to_string() }));
@@ -241,11 +246,17 @@ pub async fn import_folder(state: &AppState, _query: &Query, req: Request<Body>)
                 }
             }
         };
-        if let Err(error) = tokio::fs::create_dir_all(full.parent().unwrap_or(Path::new("."))).await {
+        // Validate the final destination (with any -N suffix) before creating
+        // directories or files, so an over-limit path is reported, not stored.
+        if let Err(message) = validate_import_destination(&root, &full) {
+            errors.push(json!({ "file": file_string, "error": message }));
+            continue;
+        }
+        if let Err(error) = tokio::fs::create_dir_all(long_path(full.parent().unwrap_or(Path::new(".")))).await {
             errors.push(json!({ "file": file_string, "error": error.to_string() }));
             continue;
         }
-        let file_stat = match tokio::fs::metadata(file).await {
+        let file_stat = match tokio::fs::metadata(long_path(file)).await {
             Ok(stat) => stat,
             Err(error) => {
                 errors.push(json!({ "file": file_string, "error": error.to_string() }));
@@ -253,24 +264,26 @@ pub async fn import_folder(state: &AppState, _query: &Query, req: Request<Body>)
             }
         };
         // move === true: rename, falling back to copy+unlink on failure.
+        // `file`/`full` stay unprefixed for metadata; only the fs calls see
+        // the extended-length form.
         if body.get("move").and_then(Value::as_bool) == Some(true) {
-            if tokio::fs::rename(file, &full).await.is_err() {
+            if tokio::fs::rename(long_path(file), long_path(&full)).await.is_err() {
                 if let Err(error) = async {
-                    tokio::fs::copy(file, &full).await?;
+                    tokio::fs::copy(long_path(file), long_path(&full)).await?;
                     // The source must be gone before the item is imported;
                     // otherwise the archive gets a second copy of it.
-                    tokio::fs::remove_file(file).await?;
+                    tokio::fs::remove_file(long_path(file)).await?;
                     Ok::<(), std::io::Error>(())
                 }
                 .await
                 {
                     // Undo the copy: the source file stays authoritative.
-                    let _ = tokio::fs::remove_file(&full).await;
+                    let _ = tokio::fs::remove_file(long_path(&full)).await;
                     errors.push(json!({ "file": file_string, "error": error.to_string() }));
                     continue;
                 }
             }
-        } else if let Err(error) = tokio::fs::copy(file, &full).await {
+        } else if let Err(error) = tokio::fs::copy(long_path(file), long_path(&full)).await {
             errors.push(json!({ "file": file_string, "error": error.to_string() }));
             continue;
         }
@@ -612,15 +625,15 @@ pub async fn bulk(state: &AppState, _query: &Query, req: Request<Body>) -> Respo
                 if rating.is_nan() || rating == 0.0 {
                     rating = 0.0;
                 }
-                db.items[index].rating = rating.min(5.0).max(0.0);
+                db.items[index].rating = rating.clamp(0.0, 5.0);
             }
             "addToCollection" => {
                 // collections.some((c) => c.id === body.value) — strict string comparison.
                 if let Some(collection_id) = value_val.as_str() {
-                    if db.collections.iter().any(|c| c.id == collection_id) {
-                        if !db.items[index].collectionIds.iter().any(|id| id == collection_id) {
-                            db.items[index].collectionIds.push(collection_id.to_string());
-                        }
+                    if db.collections.iter().any(|c| c.id == collection_id)
+                        && !db.items[index].collectionIds.iter().any(|id| id == collection_id)
+                    {
+                        db.items[index].collectionIds.push(collection_id.to_string());
                     }
                 }
             }
@@ -1175,8 +1188,8 @@ pub async fn import_metadata(state: &AppState, _query: &Query, req: Request<Body
             let value = value.strip_prefix('@').unwrap_or(value);
             let value = js_slice(value, 80);
             if !value.is_empty()
-                && wiki_key(&value) != name_key
-                && !aliases.iter().any(|a| wiki_key(a) == wiki_key(&value))
+                && wiki_key(value) != name_key
+                && !aliases.iter().any(|a| wiki_key(a) == wiki_key(value))
             {
                 aliases.push(value.to_string());
             }
@@ -1204,8 +1217,8 @@ pub async fn import_metadata(state: &AppState, _query: &Query, req: Request<Body
             let value = value.trim();
             let value = js_slice(value, 80);
             if !value.is_empty()
-                && wiki_key(&value) != name_key
-                && !implications.iter().any(|t| wiki_key(t) == wiki_key(&value))
+                && wiki_key(value) != name_key
+                && !implications.iter().any(|t| wiki_key(t) == wiki_key(value))
             {
                 implications.push(value.to_string());
             }
@@ -1489,10 +1502,7 @@ pub async fn reveal(state: &AppState, _query: &Query, req: Request<Body>) -> Res
             .and_then(Value::as_str)
             .and_then(|id| db.items.iter().find(|i| i.id == id))
             .map(|i| i.path.clone());
-        match path {
-            Some(path) => Some((path, resolve_archive_root(&db.config))),
-            None => None,
-        }
+        path.map(|path| (path, resolve_archive_root(&db.config)))
     };
     let (item_path, root) = match lookup {
         Some(pair) => pair,

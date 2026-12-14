@@ -1,6 +1,7 @@
-//! Unit tests for the pure backend logic. Fixtures are built in memory from
-//! `serde_json::json!` + `from_lossy`; nothing here touches the real data
-//! directory (`paths::root()` is exe-relative).
+//! Unit tests for the backend logic. Pure helpers use in-memory fixtures built
+//! with `serde_json::json!` + `from_lossy`. The file-mutating tests use a unique
+//! directory under `std::env::temp_dir()` as an absolute `archiveRoot`, so
+//! nothing resolves under (or writes to) the real app root.
 
 use std::path::Path;
 
@@ -11,17 +12,21 @@ use url::Url;
 use crate::danbooru::{
     danbooru_post, danbooru_post_id, danbooru_rating, danbooru_tag_string, encode_component,
 };
+use crate::desktop_files::{move_file, reorganize, rename_apply, rename_preview, RenameRow};
 use crate::media::{
     find_duplicate_groups, phash_distance, phash_hex_valid, phash_value,
 };
 use crate::models::{Collection, Config, Item, WikiEntry};
-use crate::paths::{from_stored_path, relative_path_for, safe_segment, to_stored_path, tokens_for};
+use crate::paths::{
+    from_stored_path, relative_path_for, safe_segment, to_stored_path, tokens_for,
+    unique_destination,
+};
 use crate::remote::{fxtwitter_link_info, media_url_for, parse_tweet_url};
 use crate::router::Query;
 use crate::search::{category_context, filter_items, normalize_search_date};
 use crate::state::Db;
 use crate::stats::stats_from;
-use crate::store::{backup_name_re, parse_backup_stamp_ms};
+use crate::store::{backup_name_re, file_name_to_string, parse_backup_stamp_ms};
 use crate::wiki_core::{find_wiki, wiki_key, wiki_with_counts};
 
 /* ------------------------------------------------------------------ */
@@ -154,15 +159,19 @@ fn make_db_with(
     collections: Vec<Value>,
     categories: Value,
 ) -> Db {
-    let mut db = Db::default();
-    db.items = items.into_iter().map(Item::from_lossy).collect();
-    db.wiki = wiki.into_iter().map(WikiEntry::from_lossy).collect();
-    db.collections = collections
-        .into_iter()
-        .map(Collection::from_lossy)
-        .collect();
-    db.config.tagCategories = categories.as_object().cloned().unwrap_or_default();
-    db
+    let config = Config {
+        tagCategories: categories.as_object().cloned().unwrap_or_default(),
+        ..Default::default()
+    };
+    Db {
+        items: items.into_iter().map(Item::from_lossy).collect(),
+        wiki: wiki.into_iter().map(WikiEntry::from_lossy).collect(),
+        collections: collections
+            .into_iter()
+            .map(Collection::from_lossy)
+            .collect(),
+        config,
+    }
 }
 
 fn fixture_db() -> Db {
@@ -1372,4 +1381,396 @@ fn fxtwitter_link_info_maps_photos_gifs_and_mp4_formats() {
     assert_eq!(bare.author_name(), "");
     assert_eq!(bare.posted_at(), "");
     assert!(bare.images().is_empty());
+}
+
+/* ------------------------------------------------------------------ */
+/* desktop_files + store: file-mutating paths (T-01 / T-02)             */
+/* ------------------------------------------------------------------ */
+
+/// A unique temp directory used as an absolute `archiveRoot`. Every path the
+/// file-mutating helpers see is under here, never under `paths::root()`; `Drop`
+/// removes the tree even if a test panics.
+struct TempArchive {
+    root: std::path::PathBuf,
+}
+
+impl TempArchive {
+    fn new(unique: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "mobilis-test-{}-{}",
+            std::process::id(),
+            unique
+        ));
+        // Clear a stale tree from an earlier crashed run with the same pid.
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create unique test archive root");
+        Self { root }
+    }
+
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Create a file at a path relative to the temp root, with parents.
+    fn write(&self, relative: &str, content: &[u8]) -> std::path::PathBuf {
+        let full = self.root().join(relative);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).expect("create test file parent");
+        }
+        std::fs::write(&full, content).expect("write test file");
+        full
+    }
+
+    /// A `Db` whose archive root is this temp directory (absolute paths win in
+    /// `resolve_archive_root`, so the exe-relative app root is never involved).
+    fn db(&self) -> Db {
+        let mut db = Db::default();
+        db.config.archiveRoot = self.root().to_string_lossy().into_owned();
+        db
+    }
+}
+
+impl Drop for TempArchive {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// An item whose stored file lives inside a temp archive.
+fn disk_item(id: &str, filename: &str, stored: &str, title: &str) -> Item {
+    Item::from_lossy(item_json(id, json!({
+        "filename": filename,
+        "path": stored,
+        "fandom": "Fandom A",
+        "artist": "Alice",
+        "title": title,
+    })))
+}
+
+#[test]
+fn move_file_creates_parents_removes_source_and_preserves_bytes() {
+    let tmp = TempArchive::new("move-basic");
+    let source = tmp.root().join("incoming").join("photo.png");
+    let destination = tmp.root().join("a").join("b").join("photo.png");
+    tmp.write("incoming/photo.png", b"PNG bytes");
+
+    move_file(&source, &destination).expect("move succeeds");
+
+    assert!(!source.exists(), "source is gone after the move");
+    assert!(destination.is_file(), "destination exists");
+    assert_eq!(std::fs::read(&destination).unwrap(), b"PNG bytes".to_vec());
+    assert!(
+        destination.parent().unwrap().is_dir(),
+        "missing destination parents were created"
+    );
+    // The copy fallback uses a hidden .moving-<pid> temp name; none may remain.
+    let leftovers: Vec<String> = std::fs::read_dir(destination.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(leftovers, vec!["photo.png".to_string()]);
+}
+
+#[test]
+fn move_file_missing_source_is_an_error_and_leaves_no_destination() {
+    let tmp = TempArchive::new("move-missing");
+    let source = tmp.root().join("incoming").join("absent.png");
+    let destination = tmp.root().join("out").join("absent.png");
+
+    let error = move_file(&source, &destination).expect_err("missing source fails");
+    assert!(!error.is_empty(), "the OS error message is propagated");
+    assert!(!source.exists());
+    assert!(!destination.exists(), "no orphan destination is created");
+}
+
+#[test]
+fn rename_preview_renders_tokens_and_suffixes_collisions() {
+    let tmp = TempArchive::new("preview-collide");
+    let mut db = tmp.db();
+    // A file already occupying the name the template renders to.
+    tmp.write("Folder/Sunset.png", b"original");
+    for (id, name) in [("r1", "a.png"), ("r2", "b.png"), ("r3", "c.png")] {
+        tmp.write(&format!("Folder/{name}"), b"data");
+        db.items.push(disk_item(id, name, &format!("Folder/{name}"), "Sunset"));
+    }
+
+    // Known tokens (including {id}) expand; unknown keys are kept verbatim.
+    let rows = rename_preview(&db, "{id}_{artist}_{title}.{ext}");
+    assert_eq!(
+        rows.iter().map(|row| row.new_name.as_str()).collect::<Vec<_>>(),
+        vec!["r1_Alice_Sunset.png", "r2_Alice_Sunset.png", "r3_Alice_Sunset.png"]
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.old_name.as_str()).collect::<Vec<_>>(),
+        vec!["a.png", "b.png", "c.png"]
+    );
+    assert!(rows.iter().all(|row| row.error.is_none()));
+
+    let rows = rename_preview(&db, "{bogus}_{name}.{ext}");
+    assert_eq!(rows[0].new_name, "{bogus}_a.png", "unknown tokens stay literal");
+
+    // "Sunset.png" exists on disk; earlier rows claim -1/-2, so the next items
+    // are pushed to the following free suffix. Preview must not touch disk.
+    let rows = rename_preview(&db, "{title}.{ext}");
+    assert_eq!(
+        rows.iter().map(|row| row.new_name.as_str()).collect::<Vec<_>>(),
+        vec!["Sunset-1.png", "Sunset-2.png", "Sunset-3.png"]
+    );
+    assert!(!tmp.root().join("Folder/Sunset-1.png").exists());
+    assert!(tmp.root().join("Folder/a.png").exists());
+}
+
+#[test]
+fn rename_preview_flags_error_rows_and_unchanged_rows() {
+    let tmp = TempArchive::new("preview-errors");
+    let mut db = tmp.db();
+    tmp.write("Folder/Sunset.png", b"x");
+    // Already named correctly: rendered name == current filename.
+    db.items.push(disk_item("u1", "Sunset.png", "Folder/Sunset.png", "Sunset"));
+    // On-disk file is absent.
+    db.items.push(disk_item("m1", "gone.png", "Folder/gone.png", "Sunset"));
+    // Stored path escapes the archive root.
+    db.items.push(disk_item("b1", "bad.png", "../escape.png", "Sunset"));
+
+    let rows = rename_preview(&db, "{title}.{ext}");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].old_name, "Sunset.png");
+    assert_eq!(rows[0].new_name, "Sunset.png");
+    assert_eq!(rows[0].error, None, "a same-name row is not an error");
+    assert_eq!(rows[1].error.as_deref(), Some("File missing on disk"));
+    assert_eq!(rows[1].new_name, "Sunset.png");
+    assert_eq!(rows[2].error.as_deref(), Some("Stored path is invalid"));
+
+    let empty = rename_preview(&db, "  ");
+    assert!(empty
+        .iter()
+        .all(|row| row.error.as_deref() == Some("A filename template is required")));
+    assert!(empty.iter().all(|row| row.new_name.is_empty()));
+}
+
+#[test]
+fn rename_apply_moves_files_updates_metadata_and_counts_unchanged() {
+    let tmp = TempArchive::new("apply-basic");
+    let mut db = tmp.db();
+    tmp.write("Folder/Sunset.png", b"original");
+    for (id, name, content) in [("a1", "a.png", "A"), ("b1", "b.png", "B")] {
+        tmp.write(&format!("Folder/{name}"), content.as_bytes());
+        db.items.push(disk_item(id, name, &format!("Folder/{name}"), "Sunset"));
+    }
+
+    let rows = rename_preview(&db, "{title}.{ext}");
+    assert_eq!(rows[0].new_name, "Sunset-1.png");
+    assert_eq!(rows[1].new_name, "Sunset-2.png");
+
+    let report = rename_apply(&mut db, &rows);
+    assert_eq!(report.moved, 2);
+    assert_eq!(report.unchanged, 0);
+    assert!(report.errors.is_empty());
+    assert_eq!(
+        std::fs::read(tmp.root().join("Folder/Sunset-1.png")).unwrap(),
+        b"A".to_vec()
+    );
+    assert_eq!(
+        std::fs::read(tmp.root().join("Folder/Sunset-2.png")).unwrap(),
+        b"B".to_vec()
+    );
+    assert!(!tmp.root().join("Folder/a.png").exists());
+    assert!(!tmp.root().join("Folder/b.png").exists());
+    assert_eq!(db.items[0].filename, "Sunset-1.png");
+    assert_eq!(db.items[0].path, "Folder/Sunset-1.png");
+    assert_eq!(db.items[1].filename, "Sunset-2.png");
+    assert_eq!(db.items[1].path, "Folder/Sunset-2.png");
+
+    // Re-applying the same preview is a no-op: each target is now its source.
+    let report = rename_apply(&mut db, &rows);
+    assert_eq!(report.moved, 0);
+    assert_eq!(report.unchanged, 2);
+    assert!(report.errors.is_empty());
+}
+
+#[test]
+fn rename_apply_skips_error_rows_and_reports_conflicts() {
+    let tmp = TempArchive::new("apply-errors");
+    let mut db = tmp.db();
+    tmp.write("Folder/a.png", b"A");
+    tmp.write("Folder/i2.png", b"I2");
+    tmp.write("Folder/taken.png", b"TAKEN");
+    db.items.push(disk_item("a1", "a.png", "Folder/a.png", "Sunset"));
+    db.items.push(disk_item("i2", "i2.png", "Folder/i2.png", "Sunset"));
+
+    let rows = vec![
+        RenameRow {
+            id: "a1".into(),
+            old_name: "a.png".into(),
+            new_name: "taken.png".into(),
+            error: None,
+        },
+        RenameRow {
+            id: "a1".into(),
+            old_name: "a.png".into(),
+            new_name: "ignored.png".into(),
+            error: None,
+        },
+        RenameRow {
+            id: "a1".into(),
+            old_name: "a.png".into(),
+            new_name: "bad.png".into(),
+            error: Some("File missing on disk".into()),
+        },
+        RenameRow {
+            id: "ghost".into(),
+            old_name: "x.png".into(),
+            new_name: "y.png".into(),
+            error: None,
+        },
+        RenameRow {
+            id: "i2".into(),
+            old_name: "i2.png".into(),
+            new_name: "a/b.png".into(),
+            error: None,
+        },
+    ];
+
+    let report = rename_apply(&mut db, &rows);
+    assert_eq!(report.moved, 0);
+    assert_eq!(report.unchanged, 0);
+    assert_eq!(
+        report.errors,
+        vec![
+            "a.png: destination already exists".to_string(),
+            "ghost: Item not found".to_string(),
+            "i2.png: Invalid filename".to_string(),
+        ]
+    );
+    assert!(tmp.root().join("Folder/a.png").exists(), "failed rows leave media alone");
+    assert_eq!(db.items[0].filename, "a.png");
+    assert_eq!(db.items[1].filename, "i2.png");
+}
+
+#[test]
+fn reorganize_moves_files_updates_metadata_and_records_missing() {
+    let tmp = TempArchive::new("reorganize-basic");
+    let mut db = tmp.db();
+    // Shared fandom/artist so every desired path is in the same folder.
+    for (id, name, present) in [
+        ("o1", "o1.png", true),
+        ("o2", "o2.png", true),
+        ("o3", "o3.png", false),
+    ] {
+        if present {
+            tmp.write(&format!("incoming/{name}"), id.as_bytes());
+        }
+        db.items.push(disk_item(id, name, &format!("incoming/{name}"), "Title"));
+    }
+    // Already at the desired path: counted unchanged even though it exists.
+    tmp.write("Fandom A/Alice/o4.png", b"o4");
+    db.items.push(disk_item(
+        "o4",
+        "o4.png",
+        "Fandom A/Alice/o4.png",
+        "Title",
+    ));
+    // The desired path is occupied: unique_destination appends "-1".
+    tmp.write("incoming/o5.png", b"o5");
+    tmp.write("Fandom A/Alice/o5.png", b"occupied");
+    db.items.push(disk_item("o5", "o5.png", "incoming/o5.png", "Title"));
+
+    let report = reorganize(&mut db);
+    assert_eq!(report.moved, 3, "o1, o2, and the collision-suffixed o5");
+    assert_eq!(report.unchanged, 1, "o4 was already at its target");
+    assert_eq!(report.errors, vec!["o3.png: file missing on disk".to_string()]);
+
+    let root = tmp.root();
+    assert_eq!(
+        std::fs::read(root.join("Fandom A/Alice/o1.png")).unwrap(),
+        b"o1".to_vec()
+    );
+    assert_eq!(
+        std::fs::read(root.join("Fandom A/Alice/o2.png")).unwrap(),
+        b"o2".to_vec()
+    );
+    assert_eq!(
+        std::fs::read(root.join("Fandom A/Alice/o5.png")).unwrap(),
+        b"occupied".to_vec(),
+        "an existing destination is never overwritten"
+    );
+    assert_eq!(
+        std::fs::read(root.join("Fandom A/Alice/o5-1.png")).unwrap(),
+        b"o5".to_vec()
+    );
+    for name in ["o1.png", "o2.png", "o5.png"] {
+        assert!(!root.join("incoming").join(name).exists(), "source {name} is gone");
+    }
+
+    assert_eq!(db.items[0].path, "Fandom A/Alice/o1.png");
+    assert_eq!(db.items[1].path, "Fandom A/Alice/o2.png");
+    assert_eq!(db.items[2].path, "incoming/o3.png", "failed item keeps its path");
+    assert_eq!(db.items[3].path, "Fandom A/Alice/o4.png");
+    assert_eq!(db.items[4].path, "Fandom A/Alice/o5-1.png");
+    assert_eq!(db.items[4].filename, "o5-1.png", "filename follows the stored path");
+}
+
+#[test]
+fn unique_destination_appends_suffixes_and_refuses_escapes() {
+    let tmp = TempArchive::new("unique-dest");
+    let root = tmp.root();
+
+    let free = unique_destination(root, "Fandom/file.png").unwrap();
+    assert_eq!(free, root.join("Fandom/file.png"));
+    assert!(!free.exists(), "unique_destination creates nothing");
+
+    tmp.write("Fandom/file.png", b"1");
+    assert_eq!(
+        unique_destination(root, "Fandom/file.png").unwrap(),
+        root.join("Fandom/file-1.png")
+    );
+    tmp.write("Fandom/file-1.png", b"2");
+    tmp.write("Fandom/file-2.png", b"3");
+    assert_eq!(
+        unique_destination(root, "Fandom/file.png").unwrap(),
+        root.join("Fandom/file-3.png")
+    );
+    // The suffix goes before the last extension, also for extensionless names.
+    tmp.write("Fandom/a.b.png", b"4");
+    assert_eq!(
+        unique_destination(root, "Fandom/a.b.png").unwrap(),
+        root.join("Fandom/a.b-1.png")
+    );
+    tmp.write("Fandom/noext", b"5");
+    assert_eq!(
+        unique_destination(root, "Fandom/noext").unwrap(),
+        root.join("Fandom/noext-1")
+    );
+    assert_eq!(
+        unique_destination(root, "../outside.png"),
+        Err("Path escapes archive root".to_string())
+    );
+}
+
+#[test]
+fn file_name_to_string_round_trips_utf8_and_rejects_invalid_utf16() {
+    use std::ffi::OsStr;
+
+    assert_eq!(
+        file_name_to_string(OsStr::new("photo.png")).as_deref(),
+        Ok("photo.png")
+    );
+    assert_eq!(
+        file_name_to_string(OsStr::new("日本語 🖼️.png")).as_deref(),
+        Ok("日本語 🖼️.png")
+    );
+    assert_eq!(file_name_to_string(OsStr::new("")).as_deref(), Ok(""));
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        // A lone high surrogate has no UTF-8 encoding, so `OsStr::to_str`
+        // returns None and the helper must report an error, not U+FFFD.
+        let wide = [0xD800u16, '.' as u16, 'p' as u16, 'n' as u16, 'g' as u16];
+        let os = std::ffi::OsString::from_wide(&wide);
+        assert_eq!(
+            file_name_to_string(os.as_os_str()),
+            Err("File name is not valid UTF-8; rename it before importing".to_string())
+        );
+    }
 }

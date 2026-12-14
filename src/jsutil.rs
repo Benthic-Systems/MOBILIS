@@ -36,7 +36,7 @@ pub fn js_bool(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().map_or(true, |f| f != 0.0 && !f.is_nan()),
+        Value::Number(n) => n.as_f64().is_none_or(|f| f != 0.0 && !f.is_nan()),
         Value::String(s) => !s.is_empty(),
         _ => true,
     }

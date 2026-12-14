@@ -412,7 +412,7 @@ pub fn queue_phashes(state: &AppState, items: &[Item]) {
             }
             let hashes = compute_phash_batch(&jobs).await;
             let mut db = state.db.write().await;
-            for ((item, _src), hash) in jobs.iter().zip(hashes.into_iter()) {
+            for ((item, _src), hash) in jobs.iter().zip(hashes) {
                 let Some(hex) = hash else { continue };
                 if !phash_hex_valid(&hex) {
                     continue;
@@ -482,7 +482,7 @@ fn suggest_keep(list: &[&Item]) -> (String, String) {
     (best.id.clone(), reason.to_string())
 }
 
-fn find_root(parent: &mut Vec<usize>, mut i: usize) -> usize {
+fn find_root(parent: &mut [usize], mut i: usize) -> usize {
     // Path halving, exactly like the Node findRoot.
     while parent[i] != i {
         parent[i] = parent[parent[i]];
@@ -609,7 +609,7 @@ async fn scan_all_phashes(state: &AppState) -> Result<(i64, i64), AppError> {
         }
         let hashes = compute_phash_batch(&jobs).await;
         let mut db = state.db.write().await;
-        for ((item, _src), hash) in jobs.iter().zip(hashes.into_iter()) {
+        for ((item, _src), hash) in jobs.iter().zip(hashes) {
             match hash {
                 // Unconditional set, like the Node backfill (`job.item.phash = hex`).
                 Some(hex) if phash_hex_valid(&hex) => {

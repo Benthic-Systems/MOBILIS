@@ -5,27 +5,39 @@ Danbooru's metadata model, but single-user, offline, and with real folder organi
 
 ## Run it
 
-Build once with `cargo build --release` (the binary is
-`target\release\mobilis.exe`), then start **one** of these modes:
+A fresh clone has **no** `mobilis.exe` at the app root — the root exe is
+gitignored. Build it first:
 
-- **Native desktop app** — just double-click **`mobilis.exe`** (or
-  **`start-desktop.bat`**) to open the native egui window. No browser, no port and
-  no server needed; `--desktop` / `--gui` are still accepted but no longer
-  required. See
+```bat
+cargo build --release
+```
+
+That produces `target\release\mobilis.exe`. You can launch that exe directly:
+the app walks up from the exe to the nearest ancestor containing `config.json`
+or `public/index.html`, so a freshly built binary in `target\release\` still
+resolves to the project root (`config.json`, `data/` and `public/`). If you
+prefer a root exe, copy it next to `config.json` first:
+
+```bat
+copy target\release\mobilis.exe .
+```
+
+Then start **one** of these modes:
+
+- **Native desktop app** — double-click **`target\release\mobilis.exe`** (or the
+  copied **`mobilis.exe`** at the app root, or **`start-desktop.bat`**) to open
+  the native egui window. No browser, no port and no server needed; `--desktop` /
+  `--gui` are still accepted but no longer required. See
   [DOCUMENTATION/desktop-app.md](DOCUMENTATION/desktop-app.md) for what the window
   contains and how its search and Save work.
 - **Browser dashboard** — double-click **`start.bat`** (starts the server and opens
-  the browser), or run **`mobilis.exe --server`** and open
-  <http://localhost:8787>. Server mode serves `public/` and listens on port 8787
-  unless `PORT` is set (see [Port](#port)).
+  the browser), or run **`target\release\mobilis.exe --server`** (or the copied
+  root exe) and open <http://localhost:8787>. Server mode serves `public/` and
+  listens on port 8787 unless `PORT` is set (see [Port](#port)).
 
 Both launchers look for `mobilis.exe` at the app root first, then
-`target\release\mobilis.exe`. The app finds its root by walking up from the exe to
-the nearest ancestor containing `config.json` or `public/index.html`, so a freshly
-built binary in `target\release\` still resolves to the real app root (`config.json`,
-`data/` and `public/`). A standalone exe with no such ancestor uses its own folder
-as the root. It's still a good idea to keep `mobilis.exe` at the app root, beside
-`config.json` and `data/`.
+`target\release\mobilis.exe`. A standalone exe with no `config.json` or
+`public/index.html` in any ancestor uses its own folder as the root.
 
 Don't run both modes at the same time — they share the same data files
 (`config.json`, `data/archive.json` or `data/archive.db`, thumbnails, fingerprints

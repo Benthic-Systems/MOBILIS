@@ -61,6 +61,26 @@ that copy's `config.json`.
 - When a feature ships, update `README.md` and the parity list in
   `DOCUMENTATION/desktop-app.md`.
 
+## Dependency updates
+
+Dependabot opens Cargo update PRs weekly. Review each PR as it arrives and merge
+it once CI is green. For an urgent security patch, update only the affected crate
+with `cargo update -p <crate>`, then run `cargo test` before committing. Keep
+`Cargo.lock` committed — commit lockfile changes alongside any manifest change so
+builds stay reproducible.
+
+Duplicated crate versions in `cargo tree --duplicates` are expected in the GUI
+stack (egui/eframe/winit and their Windows support crates). Only collapse them
+when a direct dependency upgrade makes it possible; do not add a new dependency
+just to deduplicate the tree.
+
+## Developer tooling
+
+No new dependencies are added for developer tooling. Use `cargo-llvm-cov` for
+coverage, and `proptest` plus `cargo-fuzz` for the query parser and the template
+renderer. None of these are wired into CI yet — run them locally when changing
+those paths.
+
 ## Data files are never committed
 
 `config.json`, `data/`, `archive/`, `target/`, `*.exe` and `audit-reports/` are

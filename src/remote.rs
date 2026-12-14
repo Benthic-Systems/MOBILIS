@@ -225,7 +225,7 @@ pub async fn import_url(state: &AppState, _query: &Query, req: Request<Body>) ->
     let target_href = target.as_str().to_string();
     enum FileOutcome {
         Duplicate,
-        Imported(Item),
+        Imported(Box<Item>),
     }
     let mut imported: Vec<Item> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
@@ -288,12 +288,12 @@ pub async fn import_url(state: &AppState, _query: &Query, req: Request<Body>) ->
                 let item = make_item(&meta, &filename, &full, &root, &extra, &mut db.config, &state.config_dirty);
                 db.items.insert(0, item.clone());
                 ensure_wiki_for_item(&mut db, &meta, &json!({}));
-                Ok(FileOutcome::Imported(item))
+                Ok(FileOutcome::Imported(Box::new(item)))
             }
             .await;
             match outcome {
                 Ok(FileOutcome::Duplicate) => duplicates += 1,
-                Ok(FileOutcome::Imported(item)) => imported.push(item),
+                Ok(FileOutcome::Imported(item)) => imported.push(*item),
                 Err(message) => errors.push(json!({ "file": file_name, "error": message })),
             }
         }
@@ -1043,7 +1043,7 @@ fn scan_meta_attrs(tag: &str) -> Vec<(MetaAttrKind, String, usize, usize)> {
             ("name=", MetaAttrKind::PropertyOrName),
         ] {
             if let Some(offset) = rest_lower.find(needle) {
-                if best.map_or(true, |(best_offset, _, _)| offset < best_offset) {
+                if best.is_none_or(|(best_offset, _, _)| offset < best_offset) {
                     best = Some((offset, kind, needle.len()));
                 }
             }
@@ -1150,10 +1150,7 @@ fn parse_status_path(pathname: &str) -> Option<(String, String)> {
     if segment.is_empty() {
         return None;
     }
-    let (word, after_word) = match after_segment.split_once('/') {
-        Some(pair) => pair,
-        None => return None,
-    };
+    let (word, after_word) = after_segment.split_once('/')?;
     if !word.eq_ignore_ascii_case("status") && !word.eq_ignore_ascii_case("statuses") {
         return None;
     }
@@ -1171,10 +1168,7 @@ fn parse_short_path(pathname: &str) -> Option<String> {
     if !segment.eq_ignore_ascii_case("i") {
         return None;
     }
-    let (word, after_word) = match after_segment.split_once('/') {
-        Some(pair) => pair,
-        None => return None,
-    };
+    let (word, after_word) = after_segment.split_once('/')?;
     if !word.eq_ignore_ascii_case("web") && !word.eq_ignore_ascii_case("status") {
         return None;
     }
@@ -1257,6 +1251,8 @@ impl LinkInfo {
         &self.text
     }
 
+    /// Used by the link-info unit tests; the binary reads `posted_at` directly.
+    #[allow(dead_code)]
     pub(crate) fn posted_at(&self) -> String {
         js_to_string(&self.posted_at)
     }
@@ -1571,8 +1567,7 @@ fn file_name_for_remote(image: &Value) -> String {
         let last = parsed
             .path()
             .rsplit('/')
-            .filter(|segment| !segment.is_empty())
-            .next()
+            .find(|segment| !segment.is_empty())
             .unwrap_or("");
         let last = decode_uri_component(last);
         if !last.is_empty() {
@@ -1774,7 +1769,7 @@ pub async fn link_import(state: &AppState, _query: &Query, req: Request<Body>) -
     });
     enum ImageOutcome {
         Duplicate,
-        Imported(Item),
+        Imported(Box<Item>),
     }
     let mut imported: Vec<Item> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
@@ -1784,7 +1779,7 @@ pub async fn link_import(state: &AppState, _query: &Query, req: Request<Body>) -
         let meta_base = normalize_meta(&meta_input, &mut db.config, &state.config_dirty);
         let root = resolve_archive_root(&db.config);
         for (index, image) in chosen.iter().enumerate() {
-            let image: &Value = *image;
+            let image: &Value = image;
             let url_value = image.get("url").cloned().unwrap_or(Value::Null);
             let outcome: Result<ImageOutcome, String> = async {
                 assert_public_url(&url_value).map_err(|error| app_error_message(&error))?;
@@ -1838,12 +1833,12 @@ pub async fn link_import(state: &AppState, _query: &Query, req: Request<Body>) -
                 wiki_extra.insert("sourceHandle".to_string(), info.handle.clone());
                 wiki_extra.insert("sourceAuthor".to_string(), info.author_name.clone());
                 ensure_wiki_for_item(&mut db, &meta, &Value::Object(wiki_extra));
-                Ok(ImageOutcome::Imported(item))
+                Ok(ImageOutcome::Imported(Box::new(item)))
             }
             .await;
             match outcome {
                 Ok(ImageOutcome::Duplicate) => duplicates += 1,
-                Ok(ImageOutcome::Imported(item)) => imported.push(item),
+                Ok(ImageOutcome::Imported(item)) => imported.push(*item),
                 Err(message) => errors.push(json!({ "url": url_value, "error": message })),
             }
         }

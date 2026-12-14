@@ -49,12 +49,15 @@ impl Query {
         self.get(key).map(str::to_string).unwrap_or_default()
     }
 
-    /// `searchParams.has(key)`.
+    /// `searchParams.has(key)`. Part of the query API exercised by unit tests,
+    /// but not called by the binary itself.
+    #[allow(dead_code)]
     pub fn has(&self, key: &str) -> bool {
         self.0.iter().any(|(k, _)| k == key)
     }
 
-    /// All `(key, value)` pairs in order.
+    /// All `(key, value)` pairs in order. Kept for the unit-test query API.
+    #[allow(dead_code)]
     pub fn pairs(&self) -> &[(String, String)] {
         &self.0
     }
@@ -328,7 +331,7 @@ async fn handle_api(
     if pathname == "/api/wiki" && *method == Method::POST {
         return crate::routes_misc::wiki_post(state, query, req).await;
     }
-    if let Some(id) = parse_wiki_id_path(&pathname) {
+    if let Some(id) = parse_wiki_id_path(pathname) {
         // server.js L2070 decodeURIComponent; the lenient decoder here never throws.
         let decoded = percent_decode(id);
         return crate::routes_misc::wiki_item(state, &decoded, method, req).await;
@@ -336,7 +339,7 @@ async fn handle_api(
     if pathname == "/api/collections" && *method == Method::POST {
         return crate::routes_misc::collections(state, query, req).await;
     }
-    if let Some(id) = parse_collection_id_path(&pathname) {
+    if let Some(id) = parse_collection_id_path(pathname) {
         // server.js L2115: the id is used raw (no decodeURIComponent).
         return crate::routes_misc::collection_item(state, id, method, req).await;
     }
@@ -346,7 +349,7 @@ async fn handle_api(
     if pathname == "/api/bulk" && *method == Method::POST {
         return crate::routes_misc::bulk(state, query, req).await;
     }
-    if let Some(id) = parse_item_id_path(&pathname) {
+    if let Some(id) = parse_item_id_path(pathname) {
         // server.js L2178: the id is used raw (no decodeURIComponent).
         return crate::routes_misc::item_action(state, id, method, req).await;
     }

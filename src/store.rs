@@ -23,6 +23,9 @@ use crate::state::{AppState, Db};
 const BACKUP_KEEP: usize = 20;
 const BACKUP_MIN_GAP_MS: i64 = 60 * 60 * 1000;
 
+/// The three tables loaded together by `sqlite_read_all` (transparent alias).
+pub type LoadedTables = (Vec<Item>, Vec<Collection>, Vec<WikiEntry>);
+
 /// Unique temp path per write: two concurrent saves must never share a file.
 fn temp_path_for(path: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -273,7 +276,7 @@ pub fn open_database() -> Result<Connection, String> {
 }
 
 /// sqliteReadAll from server.js.
-pub fn sqlite_read_all() -> Result<(Vec<Item>, Vec<Collection>, Vec<WikiEntry>), String> {
+pub fn sqlite_read_all() -> Result<LoadedTables, String> {
     let conn = open_database()?;
     let mut items = Vec::new();
     let mut collections = Vec::new();

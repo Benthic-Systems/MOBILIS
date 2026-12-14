@@ -137,16 +137,13 @@ fn parse_twitter_date(raw: &str) -> Option<String> {
     let day: u32 = tokens[2].parse().ok()?;
     let hour: u32 = time_parts[0].parse().ok()?;
     let iso = format!(
-        "{}-{}-{}T{}:{}:{}{}{}:{}",
-        year,
-        format!("{:02}", mon + 1),
-        format!("{:02}", day),
-        format!("{:02}", hour),
-        time_parts[1],
-        time_parts[2],
-        &off[0..1],
-        &off[1..3],
-        &off[3..5]
+        "{year}-{month:02}-{day:02}T{hour:02}:{minute}:{second}{sign}{off_hour}:{off_minute}",
+        month = mon + 1,
+        minute = time_parts[1],
+        second = time_parts[2],
+        sign = &off[0..1],
+        off_hour = &off[1..3],
+        off_minute = &off[3..5],
     );
     // server.js re-parses the constructed string through new Date().
     let dt = chrono::DateTime::parse_from_rfc3339(&iso).ok()?;
@@ -324,7 +321,7 @@ pub fn normalize_meta(input: &Value, config: &mut Config, dirty: &AtomicBool) ->
         fandom: js_slice(fandom.trim(), 120).to_string(),
         artist: js_slice(artist.trim(), 120).to_string(),
         tags: parse_tags(input.get("tags").unwrap_or(&null), config, dirty),
-        rating: rating_num.min(5.0).max(0.0),
+        rating: rating_num.clamp(0.0, 5.0),
         favorite: js_bool(input.get("favorite").unwrap_or(&null)),
         note: js_slice(&note, 4000).to_string(),
         date: normalize_date(input.get("date").unwrap_or(&null)),

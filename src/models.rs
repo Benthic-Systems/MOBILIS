@@ -18,7 +18,6 @@ pub const CATEGORIES: [&str; 4] = ["artist", "copyright", "character", "general"
 pub const WIKI_TYPES: [&str; 4] = ["artist", "copyright", "character", "general"];
 pub const CONTENT_RATINGS: [&str; 3] = ["safe", "suggestive", "explicit"];
 
-pub const IMAGE_EXT: [&str; 7] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif"];
 pub const VIDEO_EXT: [&str; 6] = [".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v"];
 pub const MEDIA_EXT: [&str; 13] = [
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif",

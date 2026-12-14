@@ -70,7 +70,7 @@ pub async fn serve_static(pathname: &str, method: &Method) -> Response<Body> {
         _ => return json_error(404, "Not found"),
     };
     let content_type = content_type_for(&full);
-    let body = if method == &Method::HEAD {
+    let body = if method == Method::HEAD {
         Body::empty()
     } else {
         match tokio::fs::File::open(&full).await {
@@ -166,7 +166,7 @@ pub async fn serve_media(
             }
             let end = end.min(size as i64 - 1);
             let len = (end - start + 1) as u64;
-            let body = if method == &Method::HEAD {
+            let body = if method == Method::HEAD {
                 Body::empty()
             } else {
                 match tokio::fs::File::open(&full).await {
@@ -198,7 +198,7 @@ pub async fn serve_media(
         }
     }
 
-    let body = if method == &Method::HEAD {
+    let body = if method == Method::HEAD {
         Body::empty()
     } else {
         match tokio::fs::File::open(&full).await {
@@ -281,7 +281,7 @@ pub async fn serve_thumb(state: &AppState, id: &str, method: &Method) -> Respons
         Ok(m) if m.is_file() => m,
         _ => return json_error(404, "Not found"),
     };
-    let body = if method == &Method::HEAD {
+    let body = if method == Method::HEAD {
         Body::empty()
     } else {
         match tokio::fs::File::open(&thumb).await {

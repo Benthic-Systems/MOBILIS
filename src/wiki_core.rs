@@ -1,6 +1,7 @@
 //! Pure wiki-domain helpers — ports of the wiki functions in server.js
 //! (L572-700, L735-744, L785-808). Everything here works on the in-memory
-//! `Db` and never touches the filesystem except clear_wiki_image.
+//! `Db` and never touches the filesystem (wiki image files are handled by
+//! `wiki_images`).
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -206,17 +207,13 @@ pub fn ensure_wiki(db: &mut Db, name: &str, r#type: &str, extra: &Value) -> bool
     if let Some(Value::Array(list)) = extra.get("links") {
         for link in list {
             let url = js_slice(
-                &js_to_string(link.get("url").unwrap_or(&Value::Null))
-                    .trim()
-                    .to_string(),
+                js_to_string(link.get("url").unwrap_or(&Value::Null)).trim(),
                 500,
             )
             .to_string();
             if is_http_url(&url) {
                 let label = js_slice(
-                    &js_to_string(link.get("label").unwrap_or(&Value::Null))
-                        .trim()
-                        .to_string(),
+                    js_to_string(link.get("label").unwrap_or(&Value::Null)).trim(),
                     80,
                 )
                 .to_string();
@@ -475,21 +472,12 @@ pub fn profile_image_url(raw: &str) -> String {
         Ok(mut parsed) => {
             if parsed.host_str() == Some("pbs.twimg.com") {
                 let new_path = strip_avatar_variant(parsed.path());
-                let _ = parsed.set_path(&new_path);
+                parsed.set_path(&new_path);
             }
             parsed.to_string()
         }
         Err(_) => raw.to_string(),
     }
-}
-
-/// clearWikiImage from server.js L785-791.
-pub fn clear_wiki_image(entry: &mut WikiEntry) {
-    if let Some(old) = wiki_image_file(entry) {
-        let _ = std::fs::remove_file(old);
-    }
-    entry.image = String::new();
-    entry.imageSource = String::new();
 }
 
 /// applyWikiFields from server.js L793-808.
@@ -531,7 +519,7 @@ pub fn apply_wiki_fields(entry: &mut WikiEntry, body: &Value) {
     let mut seen_imp = HashSet::new();
     let mut implications: Vec<String> = Vec::new();
     for t in &imp_input {
-        let value = js_slice(&js_str_or_empty(Some(t)).trim().to_string(), 80).to_string();
+        let value = js_slice(js_str_or_empty(Some(t)).trim(), 80).to_string();
         if value.is_empty() {
             continue;
         }

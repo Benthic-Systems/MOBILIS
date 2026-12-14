@@ -1,9 +1,9 @@
 # MOBILIS CI
 #
-# The current commit is not rustfmt-clean and emits dead-code warnings, so the
-# fmt check is advisory and clippy is intentionally run WITHOUT `-D warnings`.
-# Keep both non-blocking until `cargo fmt` has been run once and the dead-code
-# warnings from WF-07 are cleared; then make the gates blocking.
+# Clippy is blocking (`-D warnings`): the WF-07 dead-code warnings are cleared.
+# rustfmt is advisory only — the tree is not rustfmt-clean and a repo-wide
+# reformat is out of scope for this change. Keep its `continue-on-error` until
+# `cargo fmt` has been run across the whole tree.
 
 name: CI
 
@@ -62,10 +62,9 @@ jobs:
           components: clippy
           cache: false
       - uses: Swatinem/rust-cache@v2
-      # No `-D warnings`: the tree currently has 6 dead-code warnings (WF-07).
-      # Add `-D warnings` only once those warnings are resolved.
+      # Blocking: all dead-code warnings in the crate are resolved (WF-07).
       - name: Lint
-        run: cargo clippy --all-targets --locked
+        run: cargo clippy --all-targets --locked -- -D warnings
 
   fmt:
     name: rustfmt check
@@ -78,7 +77,7 @@ jobs:
           cache: false
       - uses: Swatinem/rust-cache@v2
       # Advisory only: the tree is not rustfmt-clean yet. Make this step
-      # blocking (remove continue-on-error) after `cargo fmt` is run once.
+      # blocking (remove continue-on-error) after `cargo fmt` is run repo-wide.
       - name: Check formatting
         run: cargo fmt --all -- --check
         continue-on-error: true

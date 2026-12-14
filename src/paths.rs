@@ -75,6 +75,35 @@ pub fn config_file() -> PathBuf {
     root().join("config.json")
 }
 
+/// Windows extended-length form for paths that approach MAX_PATH.
+///
+/// Returns the path unchanged on non-Windows, for relative paths, for short
+/// paths, and for paths that are already verbatim. Absolute Windows paths of
+/// 250 UTF-16 units or more get a `\\?\` prefix (UNC shares use `\\?\UNC\`),
+/// with forward slashes converted to backslashes because the verbatim
+/// namespace does not treat `/` as a separator.
+///
+/// Call this ONLY at filesystem-call boundaries (`create_dir_all`, `copy`,
+/// `rename`, `metadata`, `File::open`/`write`, ...). The prefixed form must
+/// never be stored in the `Db` or returned from a path helper used for
+/// storage: it is a Win32 implementation detail, not an archive path.
+pub fn long_path(path: &Path) -> PathBuf {
+    if !cfg!(windows) || !path.is_absolute() {
+        return path.to_path_buf();
+    }
+    let raw = path.as_os_str().to_string_lossy();
+    if raw.encode_utf16().count() < 250 || raw.starts_with("\\\\?\\") {
+        return path.to_path_buf();
+    }
+    let forward = raw.replace('/', "\\");
+    let verbatim = match forward.strip_prefix("\\\\") {
+        // \\host\share -> \\?\UNC\host\share
+        Some(rest) => format!("\\\\?\\UNC\\{rest}"),
+        None => format!("\\\\?\\{forward}"),
+    };
+    PathBuf::from(verbatim)
+}
+
 /// resolveArchiveRoot(): absolute archiveRoot wins, relative resolves under root.
 pub fn resolve_archive_root(config: &Config) -> PathBuf {
     resolve_path(root(), &config.archiveRoot)
@@ -321,7 +350,7 @@ pub fn relative_path_for(meta: &Value, filename: &str, config: &Config) -> Strin
         }
     }
     let mut parts: Vec<String> = rel
-        .split(|c| c == '/' || c == '\\')
+        .split(['/', '\\'])
         .map(|part| safe_segment(part, ""))
         .filter(|part| !part.is_empty())
         .collect();
@@ -372,6 +401,23 @@ pub fn to_stored_path(root: &Path, absolute: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// Pre-flight check for a final import destination, before any filesystem
+/// call. `full` must be the unprefixed absolute path under `root`; it is
+/// converted to its stored (relative) form and checked with the same rules
+/// `store.rs` applies before a path is persisted (empty/lossy name, escape,
+/// and final UTF-16 length). A length failure carries an explicit Windows
+/// MAX_PATH hint so the user knows to shorten the template or archive root.
+pub fn validate_import_destination(root: &Path, full: &Path) -> Result<(), String> {
+    let stored = to_stored_path(root, full);
+    match crate::store::validate_stored_path(root, &stored) {
+        Ok(()) => Ok(()),
+        Err(message) if message.contains("too long") => Err(format!(
+            "Path too long (Windows limit 260): {message}"
+        )),
+        Err(message) => Err(message),
+    }
 }
 
 /// Simplified `path.relative` for absolute paths on the same drive.

@@ -2216,7 +2216,7 @@ impl DesktopApp {
             .and_then(|id| self.preview_texture(ctx, &id));
         // Suggestions are computed before `self.db` is borrowed for editing.
         let tag_suggestions = {
-            let prefix = self.tags_edit.split(',').last().unwrap_or("").trim();
+            let prefix = self.tags_edit.split(',').next_back().unwrap_or("").trim();
             if prefix.is_empty() {
                 Vec::new()
             } else {

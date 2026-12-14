@@ -11,8 +11,8 @@
 //! `<thumb_dir>/<item_id>.jpg` is reused when present, otherwise ffmpeg is
 //! shelled out to synchronously with the exact argument list used by
 //! `media::extract_video_thumb`. No Tokio runtime is needed, so this is safe to
-//! call from an egui event callback. Playback falls back to
-//! [`open_external`], which launches the OS default player.
+//! call from an egui event callback. Opening the full file in the OS player is
+//! handled by the desktop UI's own helper, not by this module.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -30,8 +30,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub struct VideoFrame {
     /// Absolute path to the JPEG on disk (always `<thumb_dir>/<item_id>.jpg`).
     pub path: PathBuf,
-    /// `true` when the file already existed and ffmpeg was not run.
-    pub from_cache: bool,
 }
 
 /// Whether an ffmpeg binary can be run, via the same probe the server uses at
@@ -53,16 +51,13 @@ pub fn ffmpeg_available() -> bool {
 /// short to have a frame at 1 second. Any partial output is removed on failure.
 ///
 /// Returns `Err` with a clear message when ffmpeg is missing or when it could
-/// not produce a file. The caller can then fall back to [`open_external`].
+/// not produce a file. The caller can then fall back to the OS player.
 pub fn frame_for(item_id: &str, video_path: &Path) -> Result<VideoFrame, String> {
     let dst = thumb_dir().join(format!("{}.jpg", item_id));
 
     // Cache hit: no subprocess, no blocking work beyond a stat.
     if dst.exists() {
-        return Ok(VideoFrame {
-            path: dst,
-            from_cache: true,
-        });
+        return Ok(VideoFrame { path: dst });
     }
 
     if !ffmpeg_available() {
@@ -81,10 +76,7 @@ pub fn frame_for(item_id: &str, video_path: &Path) -> Result<VideoFrame, String>
 
     for seek in ["1", "0"] {
         if extract_frame_once(video_path, &dst, seek) && dst.exists() {
-            return Ok(VideoFrame {
-                path: dst,
-                from_cache: false,
-            });
+            return Ok(VideoFrame { path: dst });
         }
     }
 
@@ -131,61 +123,4 @@ fn extract_frame_once(src: &Path, dst: &Path, seek: &str) -> bool {
     }
 
     matches!(cmd.status(), Ok(status) if status.success())
-}
-
-/// Open `path` in the OS default video player, giving the native UI a playback
-/// fallback (it cannot play audio/motion itself — see the module docs).
-///
-/// On Windows this runs `cmd /C start "" "<path>"`. The empty first quoted
-/// argument is the window title that `start` expects; passing it explicitly
-/// prevents a quoted path containing spaces from being mistaken for the title.
-/// `std::process::Command` quotes the path for us. `CREATE_NO_WINDOW` keeps the
-/// helper `cmd` itself from flashing a console.
-///
-/// On other platforms the equivalent `open` (macOS) / `xdg-open` fallback is
-/// used. Returns `Err` if the launcher cannot be started or exits unsuccessfully.
-pub fn open_external(path: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-
-        let mut cmd = std::process::Command::new("cmd");
-        cmd.args(["/C", "start", ""]).arg(path);
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        return match cmd.status() {
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!(
-                "Could not open '{}' in the default player (exit status {}).",
-                path.display(),
-                status
-            )),
-            Err(err) => Err(format!(
-                "Could not open '{}' in the default player: {}.",
-                path.display(),
-                err
-            )),
-        };
-    }
-
-    #[cfg(not(windows))]
-    {
-        let opener = if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
-        };
-        return match std::process::Command::new(opener).arg(path).status() {
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!(
-                "Could not open '{}' in the default player (exit status {}).",
-                path.display(),
-                status
-            )),
-            Err(err) => Err(format!(
-                "Could not open '{}' in the default player: {}.",
-                path.display(),
-                err
-            )),
-        };
-    }
 }

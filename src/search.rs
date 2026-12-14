@@ -97,7 +97,7 @@ pub fn js_number(s: &str) -> f64 {
         };
         if let Some(radix) = radix {
             let digits: String = prefix.collect();
-            if digits.is_empty() || !digits.chars().all(|c| c.to_digit(radix).is_some()) {
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
                 return f64::NAN;
             }
             let mut value = 0.0f64;
@@ -261,12 +261,13 @@ pub fn category_context(db: &Db) -> CategoryContext {
 /// `tagCategory(tag, ctx)` from server.js L832-840.
 pub fn tag_category(db: &Db, ctx: &CategoryContext, tag: &str) -> String {
     let key = wiki_key(tag);
-    if let Some(value) = ctx.lower_override.get(&key) {
-        if let Value::String(s) = value {
-            if CATEGORIES.contains(&s.as_str()) {
-                return s.clone();
-            }
-        }
+    if let Some(category) = ctx
+        .lower_override
+        .get(&key)
+        .and_then(Value::as_str)
+        .filter(|s| CATEGORIES.contains(s))
+    {
+        return category.to_string();
     }
     if let Some(idx) = find_wiki(&db.wiki, tag) {
         let entry_type = db.wiki[idx].r#type.as_str();
@@ -424,7 +425,7 @@ pub(crate) fn normalize_search_date(value: &str) -> Option<String> {
 fn validate_search_date(year: u32, month: u32, day: u32) -> Option<String> {
     // JS Date.UTC(year, month - 1, day): years 0-99 map to 1900+year so the
     // getUTC* round-trip can never match; rollover (Feb 30, etc.) fails too.
-    if year < 100 || month < 1 || month > 12 || day < 1 {
+    if year < 100 || !(1..=12).contains(&month) || day < 1 {
         return None;
     }
     let days_in_month = [
@@ -448,7 +449,7 @@ fn validate_search_date(year: u32, month: u32, day: u32) -> Option<String> {
 }
 
 fn is_leap_year(year: u32) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
 /// Result of `parseSizePredicate` — comparison operator plus byte count.

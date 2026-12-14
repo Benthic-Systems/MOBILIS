@@ -20,12 +20,14 @@ use serde_json::{json, Map, Value};
 use crate::models::MEDIA_EXT;
 use crate::normalize::{make_item, normalize_meta};
 use crate::paths::{
-    data_file, js_extname, relative_path_for, resolve_archive_root, safe_segment,
-    unique_destination,
+    data_file, js_extname, long_path, relative_path_for, resolve_archive_root, safe_segment,
+    unique_destination, validate_import_destination,
 };
 use crate::remote::{file_stem, meta_from_normalized, sha256_hex};
 use crate::state::Db;
-use crate::store::{rotate_backup, save_config, sqlite_write_all, state_payload, write_json};
+use crate::store::{
+    file_name_to_string, rotate_backup, save_config, sqlite_write_all, state_payload, write_json,
+};
 use crate::wiki_core::{basename, ensure_wiki_for_item};
 
 /// Metadata collected by the native import dialog.
@@ -85,7 +87,12 @@ pub fn scan_folder(path: &Path, recursive: bool) -> Vec<PathBuf> {
                     }
                 }
                 Ok(_) => {
-                    let name = entry.file_name().to_string_lossy().to_string();
+                    // A lossy U+FFFD name would be stored as a path that can
+                    // never be reopened later; skip the entry and keep scanning.
+                    let name = match file_name_to_string(entry.file_name().as_os_str()) {
+                        Ok(name) => name,
+                        Err(_) => continue,
+                    };
                     if MEDIA_EXT.contains(&js_extname(&name).to_lowercase().as_str()) {
                         out.push(full);
                     }
@@ -161,7 +168,7 @@ fn import_one(
     if db.items.iter().any(|item| item.sourcePath == file_string) {
         return Ok(Outcome::Skipped);
     }
-    let content = std::fs::read(file).map_err(|error| error.to_string())?;
+    let content = std::fs::read(long_path(file)).map_err(|error| error.to_string())?;
     let hash = sha256_hex(&content);
     if db.config.duplicateHandling == Value::String("skip".to_string())
         && db.items.iter().any(|item| item.hash == hash)
@@ -234,12 +241,16 @@ fn import_one(
     }
 
     let full = unique_destination(root, &relative_path_for(&meta_value, &filename, &db.config))?;
+    // Validate the final, possibly suffixed destination before touching disk.
+    validate_import_destination(root, &full)?;
     if let Some(parent) = full.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(long_path(parent)).map_err(|error| error.to_string())?;
     }
-    let file_stat = std::fs::metadata(file).map_err(|error| error.to_string())?;
+    let file_stat = std::fs::metadata(long_path(file)).map_err(|error| error.to_string())?;
     // The source stays put: copy, never rename (import_folder with move=false).
-    std::fs::copy(file, &full).map_err(|error| error.to_string())?;
+    // Extended-length paths are used at the filesystem boundary only; `full`
+    // itself stays clean for the item record.
+    std::fs::copy(long_path(file), long_path(&full)).map_err(|error| error.to_string())?;
 
     let mut extra = Map::new();
     extra.insert("size".to_string(), Value::Number(file_stat.len().into()));
@@ -328,10 +339,11 @@ pub fn import_buffer(
     let meta_value = meta_from_normalized(&normalized);
 
     let full = unique_destination(&root, &relative_path_for(&meta_value, &filename, &db.config))?;
+    validate_import_destination(&root, &full)?;
     if let Some(parent) = full.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(long_path(parent)).map_err(|error| error.to_string())?;
     }
-    std::fs::write(&full, buffer).map_err(|error| error.to_string())?;
+    std::fs::write(long_path(&full), buffer).map_err(|error| error.to_string())?;
 
     let mut extra = Map::new();
     extra.insert("size".to_string(), Value::Number(buffer.len().into()));
