@@ -989,10 +989,13 @@ impl DesktopApp {
             }
         }
 
-        // The GUI runs on a blocking event loop, so call the synchronous
-        // store primitives rather than the async `store::save_data`. These
-        // are the very same helpers `save_data` uses, so the JSON/SQLite
-        // schema is identical.
+        // Same serialization as the async `store::save_data`: the desktop
+        // window is the only writer while it is open, so a failed try-lock
+        // just means "try again".
+        let Some(_guard) = store::try_save_lock() else {
+            self.error = Some("Another save is in progress; try again".to_string());
+            return;
+        };
         store::rotate_backup(&self.db.items, &self.db.collections, &self.db.wiki);
         let result = if self.db.config.backend == "sqlite" {
             store::sqlite_write_all(&self.db.items, &self.db.collections, &self.db.wiki)
@@ -1000,9 +1003,9 @@ impl DesktopApp {
             let payload = store::state_payload(&self.db.items, &self.db.collections, &self.db.wiki);
             store::write_json(&paths::data_file(), &payload).map_err(|err| err.to_string())
         };
-        self.db_revision += 1;
         match result {
             Ok(()) => {
+                self.db_revision += 1;
                 self.error = None;
                 self.status = Some(format!("Saved {} items", self.db.items.len()));
             }

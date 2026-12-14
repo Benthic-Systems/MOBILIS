@@ -3,7 +3,10 @@
 //! (L82-308) plus backfillDimensions (L199-214).
 
 use std::fs;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use chrono::{Datelike, Local, Timelike, TimeZone};
 use rusqlite::{params, Connection};
@@ -19,22 +22,99 @@ use crate::state::{AppState, Db};
 const BACKUP_KEEP: usize = 20;
 const BACKUP_MIN_GAP_MS: i64 = 60 * 60 * 1000;
 
-/// writeJson from server.js L82-90: atomic tmp+rename, 2-space pretty JSON.
+/// Unique temp path per write: two concurrent saves must never share a file.
+fn temp_path_for(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "data".to_string());
+    path.with_file_name(format!("{name}.{}.{sequence}.tmp", std::process::id()))
+}
+
+/// writeJson from server.js L82-90, made crash-safe: unique temp file, fsync
+/// of the data, rename, then a best-effort fsync of the directory.
 pub fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
     let text = serde_json::to_string_pretty(value)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text.as_bytes())?;
-    fs::rename(&tmp, path)
+    let tmp = temp_path_for(path);
+    let mut file = fs::File::create(&tmp)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    // Windows cannot open a directory for fsync; ignore that failure.
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// Serializes whole-archive saves: a stale snapshot must never overwrite a
+/// newer one, and two writers must never interleave.
+fn save_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Non-async save lock for the GUI thread. The desktop window is the only
+/// writer while it is open, so failing to acquire just means "try again".
+pub fn try_save_lock() -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    save_lock().try_lock().ok()
 }
 
 /// readJsonFile from server.js L144-147: parsed value, or None on any failure.
 pub fn read_json_file(path: &Path) -> Option<Value> {
     let text = fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// Like [`read_json_file`], but an existing file that cannot be parsed is
+/// moved aside first, so a later save can never silently overwrite it with
+/// empty state.
+fn read_state_file(path: &Path) -> Option<Value> {
+    let text = fs::read_to_string(path).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            match quarantine_corrupt(path) {
+                Some(target) => eprintln!(
+                    "{} is corrupt ({}); moved it to {}",
+                    path.display(),
+                    error,
+                    target.display()
+                ),
+                None => eprintln!(
+                    "{} is corrupt ({}); could not move it aside",
+                    path.display(),
+                    error
+                ),
+            }
+            None
+        }
+    }
+}
+
+/// Rename a corrupt data file out of the way; returns the new path.
+fn quarantine_corrupt(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let target = path.with_file_name(format!("{name}.corrupt-{}", file_stamp()));
+    fs::rename(path, &target).ok()?;
+    Some(target)
 }
 
 fn record_to_item(value: Value) -> Item {
@@ -228,7 +308,12 @@ pub fn load_state() -> Result<Db, String> {
     for dir in [data_dir(), wiki_image_dir(), thumb_dir(), phash_dir()] {
         let _ = fs::create_dir_all(&dir);
     }
-    let config = match read_json_file(&config_file()) {
+    // Whether each store existed *before* this load decides the migrations
+    // below: an existing-but-empty store is a legitimate empty archive, not a
+    // reason to resurrect data from the other backend.
+    let json_present = data_file().exists();
+    let sqlite_present = db_file().exists();
+    let config = match read_state_file(&config_file()) {
         Some(raw) => config_from_raw(&raw),
         None => {
             let config = Config::default();
@@ -246,9 +331,14 @@ pub fn load_state() -> Result<Db, String> {
         db.items = items;
         db.collections = collections;
         db.wiki = wiki;
-        if db.items.is_empty() && db.collections.is_empty() && db.wiki.is_empty() {
-            // Empty database: migrate the JSON file across on first run.
-            if let Some(raw) = read_json_file(&data_file()) {
+        if db.items.is_empty()
+            && db.collections.is_empty()
+            && db.wiki.is_empty()
+            && json_present
+            && !sqlite_present
+        {
+            // The SQLite store was never created: migrate the JSON file once.
+            if let Some(raw) = read_state_file(&data_file()) {
                 let (items, collections, wiki) = adopt_raw_state(&raw);
                 db.items = items;
                 db.collections = collections;
@@ -257,15 +347,20 @@ pub fn load_state() -> Result<Db, String> {
             }
         }
     } else {
-        let (items, collections, wiki) = match read_json_file(&data_file()) {
+        let (items, collections, wiki) = match read_state_file(&data_file()) {
             Some(raw) => adopt_raw_state(&raw),
             None => (Vec::new(), Vec::new(), Vec::new()),
         };
         db.items = items;
         db.collections = collections;
         db.wiki = wiki;
-        if db.items.is_empty() && db.collections.is_empty() && db.wiki.is_empty() {
-            // No JSON data but a SQLite database exists: migrate back.
+        if db.items.is_empty()
+            && db.collections.is_empty()
+            && db.wiki.is_empty()
+            && sqlite_present
+            && !json_present
+        {
+            // No JSON store yet but a SQLite database exists: migrate back.
             let (items, collections, wiki) = sqlite_read_all()?;
             db.items = items;
             db.collections = collections;
@@ -284,6 +379,9 @@ pub fn load_state() -> Result<Db, String> {
 /// saveData from server.js L186-191: rotate a backup, write the active
 /// backend, then flush pending config changes.
 pub async fn save_data(state: &AppState) -> Result<(), String> {
+    // One whole-archive save at a time: snapshot and write under the lock, so
+    // an older snapshot can never land after a newer one.
+    let _guard = save_lock().lock().await;
     let (items, collections, wiki, backend) = {
         let db = state.db.read().await;
         (
