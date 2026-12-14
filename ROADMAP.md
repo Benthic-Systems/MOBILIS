@@ -7,9 +7,9 @@
 
 ## Ranked for the next release
 
-> **Current priority:** #4, Archive health panel - the archive-folder vs.
-> catalog confusion in the installed app (2026-12-14) showed the gap in
-> practice. Next up unless the visual pass says otherwise.
+> **Current priority:** the visual polish pass from the 2026-12 visual review
+> (layout, search placement, tag pills, grid density, details panel, spacing).
+> Archive Doctor (#4) and the import-metadata ideas follow.
 
 1. **Saved searches as pinned views** (M) - save the current query + sort as a
    named sidebar view ("Explicit favorites 2026") that recomputes itself.
@@ -98,6 +98,10 @@
   preset - with honest limits (egui has no screen-reader parity).
 - **Backup health heartbeat** (S-M): last backup age, count and advisory
   warnings; informational only, never auto-prunes.
+- **Auto-updater** (owner request, 2026-12-14): check GitHub Releases for a
+  newer signed build, verify the checksum/signature, download to a temp folder
+  and run the installer with explicit consent. Opt-in toggle so the offline-first
+  promise holds; never replaces the exe silently.
 
 ## Wild cards
 
