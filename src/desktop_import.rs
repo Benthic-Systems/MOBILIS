@@ -6,11 +6,11 @@
 //! `&mut Db` and uses only `std::fs` plus the very same backend helpers the
 //! server uses. No on-disk schema is redefined.
 //!
-//! Known gap: this module does not generate thumbnails or perceptual hashes.
-//! The server queues those through `media::queue_thumbs` /
-//! `media::queue_phashes`, which need an `AppState` and a Tokio runtime; the
-//! window has neither. Imported items keep `phash: None` and the GUI's
-//! on-demand thumbnail decoding only finds files already in `data/thumbs`.
+//! Known gap: this module does not compute perceptual hashes. The server
+//! queues those through `media::queue_phashes`, which needs an `AppState` and a
+//! Tokio runtime; imported items keep `phash: None`. Image thumbnails are
+//! generated synchronously via `media::write_image_thumb`; videos still need
+//! ffmpeg through the server queue.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::{Path, PathBuf};
@@ -269,6 +269,123 @@ fn import_one(
     db.items.insert(0, item);
     ensure_wiki_for_item(db, &meta_value, &json!({}));
     Ok(Outcome::Imported)
+}
+
+/// Outcome of importing one already-downloaded file.
+pub enum ImportOutcome {
+    Imported,
+    Duplicate,
+}
+
+/// Source metadata stored on items imported from a link.
+pub struct SourceInfo {
+    pub source_url: String,
+    pub handle: String,
+    pub author: String,
+    pub text: String,
+}
+
+/// Import one downloaded file (Link import) from memory.
+///
+/// Mirrors the per-image loop of the server's `POST /api/link-import`: hash and
+/// duplicate check, normalized metadata, unique destination, thumbnail, item
+/// record and the matching wiki stub. The caller saves the archive afterwards.
+pub fn import_buffer(
+    db: &mut Db,
+    filename: &str,
+    buffer: &[u8],
+    meta: &ImportMeta,
+    source: &SourceInfo,
+) -> Result<ImportOutcome, String> {
+    let root = resolve_archive_root(&db.config);
+    let dirty = AtomicBool::new(false);
+
+    let hash = sha256_hex(buffer);
+    if db.config.duplicateHandling == Value::String("skip".to_string())
+        && db.items.iter().any(|item| item.hash == hash)
+    {
+        return Ok(ImportOutcome::Duplicate);
+    }
+
+    let filename = safe_segment(filename, "untitled");
+    let filename = if filename.is_empty() {
+        "untitled".to_string()
+    } else {
+        filename
+    };
+
+    let meta_input = json!({
+        "title": file_stem(&filename),
+        "fandom": if meta.fandom.is_empty() { Value::Null } else { Value::String(meta.fandom.clone()) },
+        "artist": if meta.artist.is_empty() { Value::Null } else { Value::String(meta.artist.clone()) },
+        "tags": meta.tags.split(',').collect::<Vec<&str>>(),
+        "rating": Value::Null,
+        "favorite": false,
+        "note": if meta.note.is_empty() { Value::Null } else { Value::String(meta.note.clone()) },
+        "contentRating": if meta.content_rating.is_empty() { Value::Null } else { Value::String(meta.content_rating.clone()) },
+    });
+    let normalized = normalize_meta(&meta_input, &mut db.config, &dirty);
+    let meta_value = meta_from_normalized(&normalized);
+
+    let full = unique_destination(&root, &relative_path_for(&meta_value, &filename, &db.config))?;
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(&full, buffer).map_err(|error| error.to_string())?;
+
+    let mut extra = Map::new();
+    extra.insert("size".to_string(), Value::Number(buffer.len().into()));
+    extra.insert("hash".to_string(), Value::String(hash));
+    extra.insert(
+        "sourceUrl".to_string(),
+        Value::String(source.source_url.clone()),
+    );
+    extra.insert(
+        "sourceHandle".to_string(),
+        Value::String(source.handle.clone()),
+    );
+    extra.insert(
+        "sourceAuthor".to_string(),
+        Value::String(source.author.clone()),
+    );
+    extra.insert(
+        "sourceText".to_string(),
+        Value::String(crate::jsutil::js_slice(&source.text, 2000).to_string()),
+    );
+
+    let item = make_item(
+        &meta_value,
+        &filename,
+        &full,
+        &root,
+        &extra,
+        &mut db.config,
+        &dirty,
+    );
+    if item.kind != "video" && !item.mime.starts_with("video/") {
+        let thumb = crate::paths::thumb_dir().join(format!("{}.jpg", item.id));
+        crate::media::write_image_thumb(&full, &thumb);
+    }
+    db.items.insert(0, item);
+    let mut wiki_extra = Map::new();
+    wiki_extra.insert(
+        "sourceUrl".to_string(),
+        Value::String(source.source_url.clone()),
+    );
+    wiki_extra.insert(
+        "sourceHandle".to_string(),
+        Value::String(source.handle.clone()),
+    );
+    wiki_extra.insert(
+        "sourceAuthor".to_string(),
+        Value::String(source.author.clone()),
+    );
+    ensure_wiki_for_item(db, &meta_value, &Value::Object(wiki_extra));
+
+    if dirty.load(Ordering::Relaxed) {
+        let _ = save_config(&db.config);
+    }
+    Ok(ImportOutcome::Imported)
 }
 
 /// Persist the window's in-memory archive with the same synchronous

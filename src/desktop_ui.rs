@@ -22,7 +22,7 @@ use egui::{pos2, vec2, Color32, Rect, RichText, Vec2};
 use serde_json::Value;
 
 use crate::desktop_bulk::{apply_bulk, parse_tag_list, BulkAction};
-use crate::desktop_import::{import_files, scan_folder, ImportMeta};
+use crate::desktop_import::{import_files, scan_folder, ImportMeta, ImportOutcome, SourceInfo};
 use crate::desktop_settings::{self, SettingsDraft};
 use crate::models::{Collection, Item, CONTENT_RATINGS};
 use crate::router::Query;
@@ -335,6 +335,53 @@ impl ImportDialogState {
     }
 }
 
+/// Messages from background network jobs back to the UI thread.
+enum JobResult {
+    LinkResolved(Result<crate::remote::LinkInfo, String>),
+    LinkImage {
+        url: String,
+        result: Result<(Vec<u8>, String), String>,
+    },
+}
+
+/// State of the native Link import window.
+struct LinkDialogState {
+    url: String,
+    loading: bool,
+    info: Option<crate::remote::LinkInfo>,
+    selected: HashSet<String>,
+    /// url -> (downloaded bytes, suggested filename)
+    downloaded: HashMap<String, (Vec<u8>, String)>,
+    pending: usize,
+    importing: bool,
+    errors: Vec<String>,
+    fandom: String,
+    artist: String,
+    tags: String,
+    content_rating: String,
+    note: String,
+}
+
+impl LinkDialogState {
+    fn new(default_rating: &str) -> Self {
+        Self {
+            url: String::new(),
+            loading: false,
+            info: None,
+            selected: HashSet::new(),
+            downloaded: HashMap::new(),
+            pending: 0,
+            importing: false,
+            errors: Vec::new(),
+            fandom: String::new(),
+            artist: String::new(),
+            tags: String::new(),
+            content_rating: default_rating.to_string(),
+            note: String::new(),
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* App                                                                 */
 /* ------------------------------------------------------------------ */
@@ -374,6 +421,12 @@ struct DesktopApp {
     preview: Option<(String, Option<egui::TextureHandle>)>,
     /// Add-media dialog state; `Some` while the window is open.
     import_dialog: Option<ImportDialogState>,
+    /// Link-import window state.
+    link_dialog: Option<LinkDialogState>,
+    /// Tokio handle for network jobs; `None` outside an async runtime.
+    runtime: Option<tokio::runtime::Handle>,
+    jobs_tx: std::sync::mpsc::Sender<JobResult>,
+    jobs_rx: std::sync::mpsc::Receiver<JobResult>,
     /// Bulk selection mode and its controls.
     select_mode: bool,
     selected_ids: HashSet<String>,
@@ -406,7 +459,7 @@ struct DesktopApp {
 }
 
 impl DesktopApp {
-    fn new() -> Self {
+    fn new(runtime: Option<tokio::runtime::Handle>) -> Self {
         let (db, error, status) = match store::load_state() {
             Ok(db) => {
                 let status = Some(format!("Loaded {} items", db.items.len()));
@@ -418,6 +471,7 @@ impl DesktopApp {
                 None,
             ),
         };
+        let (jobs_tx, jobs_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             db,
             view: View::Media,
@@ -440,6 +494,10 @@ impl DesktopApp {
             wiki_textures: HashMap::new(),
             preview: None,
             import_dialog: None,
+            link_dialog: None,
+            runtime,
+            jobs_tx,
+            jobs_rx,
             select_mode: false,
             selected_ids: HashSet::new(),
             bulk_tags: String::new(),
@@ -953,6 +1011,7 @@ impl DesktopApp {
 
     fn ui(&mut self, ctx: &egui::Context) {
         self.sync();
+        self.poll_jobs();
         self.handle_dropped_files(ctx);
 
         let typing = ctx.memory(|mem| mem.focused().is_some());
@@ -995,6 +1054,12 @@ impl DesktopApp {
                             let default_rating = self.db.config.defaultContentRating.clone();
                             if self.import_dialog.is_none() {
                                 self.import_dialog = Some(ImportDialogState::new(&default_rating));
+                            }
+                        }
+                        if ui.button("Link").clicked() {
+                            let default_rating = self.db.config.defaultContentRating.clone();
+                            if self.link_dialog.is_none() {
+                                self.link_dialog = Some(LinkDialogState::new(&default_rating));
                             }
                         }
                         if ui.button("Rescan").clicked() {
@@ -2570,9 +2635,322 @@ impl DesktopApp {
         self.settings_draft = Some(draft);
     }
 
+    /// Drain results from background network jobs.
+    fn poll_jobs(&mut self) {
+        let mut finish_import = false;
+        while let Ok(result) = self.jobs_rx.try_recv() {
+            match result {
+                JobResult::LinkResolved(result) => {
+                    if let Some(dialog) = &mut self.link_dialog {
+                        dialog.loading = false;
+                        match result {
+                            Ok(info) => {
+                                dialog.selected = info
+                                    .images()
+                                    .iter()
+                                    .filter_map(|image| {
+                                        image
+                                            .get("url")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string)
+                                    })
+                                    .collect();
+                                if !info.handle().is_empty() && dialog.artist.is_empty() {
+                                    dialog.artist = format!("@{}", info.handle());
+                                }
+                                dialog.info = Some(info);
+                            }
+                            Err(err) => dialog.errors.push(err),
+                        }
+                    }
+                }
+                JobResult::LinkImage { url, result } => {
+                    if let Some(dialog) = &mut self.link_dialog {
+                        dialog.pending = dialog.pending.saturating_sub(1);
+                        match result {
+                            Ok(media) => {
+                                dialog.downloaded.insert(url, media);
+                            }
+                            Err(err) => dialog.errors.push(err),
+                        }
+                        if dialog.pending == 0 && dialog.importing {
+                            finish_import = true;
+                        }
+                    }
+                }
+            }
+        }
+        if finish_import {
+            self.finish_link_import();
+        }
+    }
+
+    /// Resolve a post on the tokio runtime that main() already owns. The GUI
+    /// thread keeps running; the result comes back through `jobs_rx`.
+    fn spawn_link_resolve(&mut self, ctx: &egui::Context, url: String) {
+        let Some(runtime) = self.runtime.clone() else {
+            self.error = Some("Link import needs the async runtime".to_string());
+            return;
+        };
+        let tx = self.jobs_tx.clone();
+        let ctx = ctx.clone();
+        runtime.spawn(async move {
+            let result = crate::remote::resolve_link_url(&url).await;
+            let _ = tx.send(JobResult::LinkResolved(result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_link_images(&mut self, ctx: &egui::Context, urls: Vec<String>) {
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        for url in urls {
+            let tx = self.jobs_tx.clone();
+            let ctx = ctx.clone();
+            runtime.spawn(async move {
+                let result = crate::remote::fetch_link_image(&url).await;
+                let _ = tx.send(JobResult::LinkImage { url, result });
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    /// All selected downloads arrived: write them into the archive on the UI
+    /// thread (the `Db` lives here) and close the window.
+    fn finish_link_import(&mut self) {
+        let Some(dialog) = &self.link_dialog else {
+            return;
+        };
+        let Some(info) = &dialog.info else {
+            return;
+        };
+        let source = SourceInfo {
+            source_url: info.source_url(),
+            handle: info.handle(),
+            author: info.author_name(),
+            text: info.text().to_string(),
+        };
+        let meta = ImportMeta {
+            fandom: dialog.fandom.trim().to_string(),
+            artist: dialog.artist.trim().to_string(),
+            tags: dialog.tags.clone(),
+            content_rating: dialog.content_rating.clone(),
+            note: dialog.note.clone(),
+        };
+        let downloads: Vec<(Vec<u8>, String)> = dialog.downloaded.values().cloned().collect();
+
+        let mut imported = 0usize;
+        let mut duplicates = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        for (buffer, filename) in downloads {
+            match crate::desktop_import::import_buffer(
+                &mut self.db,
+                &filename,
+                &buffer,
+                &meta,
+                &source,
+            ) {
+                Ok(ImportOutcome::Imported) => imported += 1,
+                Ok(ImportOutcome::Duplicate) => duplicates += 1,
+                Err(err) => errors.push(err),
+            }
+        }
+        if imported > 0 {
+            match crate::desktop_import::save_archive(&self.db) {
+                Ok(()) => self.db_revision += 1,
+                Err(err) => errors.push(err),
+            }
+        }
+        self.status = Some(format!(
+            "Link import: {imported} imported • {duplicates} duplicates • {} errors",
+            errors.len()
+        ));
+        if let Some(first) = errors.first() {
+            self.error = Some(first.clone());
+        }
+        self.link_dialog = None;
+    }
+
+    /// Native Link (Twitter/X or any URL) import window.
+    fn link_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.link_dialog.as_mut() else {
+            return;
+        };
+        let mut open = true;
+        let mut fetch_clicked = false;
+        let mut import_clicked = false;
+        egui::Window::new("Link import")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("URL");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dialog.url)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("https://x.com/artist/status/123"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Fetch").clicked()
+                        && !dialog.url.trim().is_empty()
+                        && !dialog.loading
+                    {
+                        fetch_clicked = true;
+                    }
+                    if dialog.loading {
+                        ui.spinner();
+                        ui.label("Resolving…");
+                    }
+                    if !dialog.errors.is_empty() {
+                        ui.colored_label(DANGER, format!("{} error(s)", dialog.errors.len()));
+                    }
+                });
+                if let Some(info) = &dialog.info {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("{} • {}", info.platform(), info.resolver()))
+                            .size(11.0)
+                            .color(MUTED_2),
+                    );
+                    let handle = info.handle();
+                    if !handle.is_empty() {
+                        ui.label(
+                            RichText::new(format!("@{handle}"))
+                                .strong()
+                                .color(ACCENT_2),
+                        );
+                    }
+                    if !info.text().is_empty() {
+                        ui.label(truncate(info.text(), 300));
+                    }
+                    let source = info.source_url();
+                    if !source.is_empty() {
+                        ui.hyperlink_to(&source, &source);
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("{} media", info.images().len())).strong(),
+                    );
+                    for image in info.images() {
+                        let url = image
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        if url.is_empty() {
+                            continue;
+                        }
+                        let kind = image.get("kind").and_then(Value::as_str).unwrap_or("image");
+                        let mut checked = dialog.selected.contains(&url);
+                        if ui
+                            .checkbox(&mut checked, format!("{kind}  {}", truncate(&url, 70)))
+                            .changed()
+                        {
+                            if checked {
+                                dialog.selected.insert(url);
+                            } else {
+                                dialog.selected.remove(&url);
+                            }
+                        }
+                    }
+                    ui.separator();
+                    ui.columns(2, |cols| {
+                        field(&mut cols[0], "Series", &mut dialog.fandom);
+                        field(&mut cols[1], "Artist", &mut dialog.artist);
+                    });
+                    field(ui, "Tags (comma separated)", &mut dialog.tags);
+                    field(ui, "Note", &mut dialog.note);
+                    ui.horizontal(|ui| {
+                        ui.label("Content rating");
+                        egui::ComboBox::from_id_salt("link_content_rating")
+                            .selected_text(dialog.content_rating.clone())
+                            .show_ui(ui, |ui| {
+                                for option in CONTENT_RATINGS {
+                                    ui.selectable_value(
+                                        &mut dialog.content_rating,
+                                        option.to_string(),
+                                        option,
+                                    );
+                                }
+                            });
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let can_import =
+                            !dialog.selected.is_empty() && dialog.pending == 0 && !dialog.importing;
+                        if ui
+                            .add_enabled(
+                                can_import,
+                                egui::Button::new(
+                                    RichText::new("Import selected")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(ACCENT),
+                            )
+                            .clicked()
+                        {
+                            import_clicked = true;
+                        }
+                        if dialog.importing {
+                            ui.spinner();
+                            ui.label(format!("Downloading {} file(s)…", dialog.pending));
+                        }
+                        if ui.button("Clear errors").clicked() {
+                            dialog.errors.clear();
+                        }
+                    });
+                    for error in dialog.errors.iter().take(4) {
+                        ui.colored_label(DANGER, truncate(error, 160));
+                    }
+                }
+            });
+        if !open {
+            self.link_dialog = None;
+            return;
+        }
+        if fetch_clicked {
+            let url = self
+                .link_dialog
+                .as_ref()
+                .map(|dialog| dialog.url.trim().to_string())
+                .unwrap_or_default();
+            if let Some(dialog) = &mut self.link_dialog {
+                dialog.loading = true;
+                dialog.info = None;
+                dialog.downloaded.clear();
+                dialog.pending = 0;
+                dialog.importing = false;
+                dialog.errors.clear();
+            }
+            if !url.is_empty() {
+                self.spawn_link_resolve(ctx, url);
+            }
+        }
+        if import_clicked {
+            let urls: Vec<String> = match &mut self.link_dialog {
+                Some(dialog) => {
+                    dialog.importing = true;
+                    dialog.pending = dialog.selected.len();
+                    dialog.downloaded.clear();
+                    dialog.selected.iter().cloned().collect()
+                }
+                None => Vec::new(),
+            };
+            if !urls.is_empty() {
+                self.spawn_link_images(ctx, urls);
+            }
+        }
+    }
+
     fn windows(&mut self, ctx: &egui::Context) {
         self.settings_window(ctx);
         self.import_window(ctx);
+        self.link_window(ctx);
 
         if self.show_duplicates {
             let mut open = self.show_duplicates;
@@ -2641,7 +3019,10 @@ pub fn run() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             install_theme(&cc.egui_ctx);
-            Ok(Box::new(DesktopApp::new()))
+            // The creator runs on the calling thread, inside main's Tokio
+            // runtime, so network jobs can be spawned from the GUI.
+            let runtime = tokio::runtime::Handle::try_current().ok();
+            Ok(Box::new(DesktopApp::new(runtime)))
         }),
     )
 }

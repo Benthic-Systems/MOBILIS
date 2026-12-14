@@ -215,13 +215,15 @@ are cached:
 
 The native window can browse, facet-filter, search, sort, switch grid/list,
 edit the selected item's fields, Save, Rescan, show a file in Explorer, inspect
-duplicates, import media (drag & drop or folder scan), edit settings, run bulk
-actions, manage collections and edit wiki entries, and preview full-size
-images. The following browser/server features are **not yet** in the native
+duplicates, import media (drag & drop or folder scan), import from a Link
+(Twitter/X or any URL: fetch a preview, pick media, fill metadata), edit
+settings, run bulk actions, manage collections and edit wiki entries, and
+preview full-size images. Network work (link resolution and media downloads)
+runs on main's Tokio runtime from a background channel, so the window never
+blocks. The following browser/server features are **not yet** in the native
 GUI:
 
-- [ ] **Link / URL imports** — Link (Twitter/X) resolution and downloader-based
-      URL imports (`gallery-dl` / `yt-dlp`) still need the async network path
+- [ ] **URL imports** — downloader-based imports (`gallery-dl` / `yt-dlp`)
 - [ ] **Video playback** — video items show a placeholder; only images preview
 - [ ] **Duplicates scanning** — the report is shown, but "Fingerprint missing
       images" is not wired up

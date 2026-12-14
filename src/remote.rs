@@ -1148,6 +1148,40 @@ pub(crate) struct LinkInfo {
     resolver: Value,
 }
 
+impl LinkInfo {
+    pub(crate) fn platform(&self) -> String {
+        js_to_string(&self.platform)
+    }
+
+    pub(crate) fn source_url(&self) -> String {
+        js_to_string(&self.source_url)
+    }
+
+    pub(crate) fn handle(&self) -> String {
+        js_to_string(&self.handle)
+    }
+
+    pub(crate) fn author_name(&self) -> String {
+        js_to_string(&self.author_name)
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn posted_at(&self) -> String {
+        js_to_string(&self.posted_at)
+    }
+
+    pub(crate) fn images(&self) -> &[Value] {
+        &self.images
+    }
+
+    pub(crate) fn resolver(&self) -> String {
+        js_to_string(&self.resolver)
+    }
+}
+
 /// resolveLink from server.js L1154-1213.
 pub(crate) async fn resolve_link(raw: &Value) -> Result<LinkInfo, AppError> {
     let url = assert_public_url(raw)?;
@@ -1534,6 +1568,29 @@ fn collapse_whitespace(text: &str) -> String {
 /* ------------------------------------------------------------------ */
 
 /// POST /api/link/preview — server.js L1938-1942.
+/// Resolve a link for the native window through the exact same pipeline as
+/// `POST /api/link-preview`, without going through HTTP.
+pub(crate) async fn resolve_link_url(url: &str) -> Result<LinkInfo, String> {
+    resolve_link(&Value::String(url.to_string()))
+        .await
+        .map_err(|error| app_error_message(&error))
+}
+
+/// Download one selected image from a resolved link and suggest a filename
+/// (same public-URL guard, size limits and naming as `/api/link-import`).
+pub(crate) async fn fetch_link_image(url: &str) -> Result<(Vec<u8>, String), String> {
+    let url_value = Value::String(url.to_string());
+    assert_public_url(&url_value).map_err(|error| app_error_message(&error))?;
+    let remote = fetch_remote_buffer(url)
+        .await
+        .map_err(|error| app_error_message(&error))?;
+    let mut image = Map::new();
+    image.insert("url".to_string(), url_value);
+    image.insert("mime".to_string(), Value::String(remote.mime));
+    let filename = file_name_for_remote(&Value::Object(image));
+    Ok((remote.buffer, filename))
+}
+
 pub async fn link_preview(_state: &AppState, _query: &Query, req: Request<Body>) -> Response<Body> {
     let body = match read_json_body(req.into_body(), JSON_BODY_LIMIT).await {
         Ok(body) => body,
