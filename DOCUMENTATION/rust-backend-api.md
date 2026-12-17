@@ -69,15 +69,15 @@ table gave clean values such as `/api/link/import`, `/api/link/preview`,
 `/danbooru/v1/posts`, `/media/`, `src\router.rs`, etc. Raw artifacts:
 
 ```
-C:\Users\alyss\AppData\Local\Temp\opencode\art-archive-probe-strings-routes.txt
-C:\Users\alyss\AppData\Local\Temp\opencode\art-archive-probe-hex.txt
-C:\Users\alyss\AppData\Local\Temp\opencode\art-archive-probe\clean-routes.txt
+<temp>\art-archive-probe-strings-routes.txt
+<temp>\art-archive-probe-hex.txt
+<temp>\art-archive-probe\clean-routes.txt
 ```
 
 ### 2.2 Isolated live probe
 
 ```
-$probe = C:\Users\alyss\AppData\Local\Temp\opencode\art-archive-probe
+$probe = <temp>\art-archive-probe
 # copied mobilis.exe + config.json; created data\{thumbs,phash,backups,
 # wiki-images,downloads}; redirected archiveRoot to an empty archive-src folder
 # inside the probe dir so the real D:\Archive was never touched.
@@ -90,7 +90,7 @@ Startup stdout (exact):
 ```
   MOBILIS Dashboard
   Open:  http://localhost:8799
-  Files: C:\Users\alyss\AppData\Local\Temp\opencode\art-archive-probe\archive-src
+  Files: <temp>\art-archive-probe\archive-src
   Items: 0
   Video thumbs: ffmpeg not found - videos keep the placeholder icon (install ffmpeg to enable them)
 ```

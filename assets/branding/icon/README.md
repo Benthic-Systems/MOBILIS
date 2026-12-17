@@ -23,7 +23,7 @@ No SVG rasterizer was installed in the environment: ImageMagick (`magick`), Inks
 So a throwaway Rust crate was built **outside the repo** at:
 
 ```
-C:\Users\alyss\AppData\Local\Temp\opencode\icon-tool
+<temp>\icon-tool
 ```
 
 It uses **`resvg` 0.51.0** (which re-exports `usvg` and `tiny-skia`). `usvg` parses the SVG; `resvg::render` rasterizes with a scale transform computed as `target_size / 32`; `tiny_skia::Pixmap::encode_png` writes the PNGs. The ICO container is assembled directly in Rust: a standard 6-byte `ICONDIR` (`reserved = 0`, `type = 1`, `count = 5`) followed by five 16-byte `ICONDIRENTRY` records and the five PNG blobs. Every entry is 32 bpp with no palette; the 256px entry uses the ICO convention of `0` in the width/height bytes (meaning 256). No dependency was added to the MOBILIS `Cargo.toml`, and no existing repo file was modified.
@@ -46,7 +46,7 @@ Because of that, `icon-16-simplified.png` is included as an optional, clearly na
 From the throwaway crate directory (still present unless temp files were cleaned):
 
 ```powershell
-$tool = 'C:\Users\alyss\AppData\Local\Temp\opencode\icon-tool'
+$tool = '<temp>\icon-tool'
 $out  = 'C:\MOBILIS\assets\branding\icon'
 
 # Faithful PNGs + mobilis.ico
