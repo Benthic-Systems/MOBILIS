@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![MOBILIS — a local art archive](assets/branding/banner.svg)
+![MOBILIS, a local art archive](assets/branding/banner.svg)
 
 **A local art archive.** Your files stay. The catalog moves.
 
@@ -25,7 +25,7 @@ Native Windows application. A fresh checkout needs a local build to produce `mob
 ## Getting started
 
 MOBILIS is native-only: a single self-contained binary with no browser, no port
-and no server. A fresh clone has **no** `mobilis.exe` at the app root — the root
+and no server. A fresh clone has **no** `mobilis.exe` at the app root. The root
 exe is gitignored. Build it once:
 
 ```bat
@@ -49,7 +49,7 @@ executable's location (or the nearest parent folder containing `config.json`).
 See [DOCUMENTATION/desktop-app.md](DOCUMENTATION/desktop-app.md) for what the
 window contains and how its search and Save work.
 
-No runtime installs, no account. Everything stays on your machine — only the
+No runtime installs, no account. Everything stays on your machine. Only the
 optional **Link** import, the optional **URL** import (gallery-dl / yt-dlp), and
 SauceNAO reverse-image search use the internet, and video thumbnails use
 **ffmpeg** if you have it installed.
@@ -57,11 +57,10 @@ SauceNAO reverse-image search use the internet, and video thumbnails use
 ## Name
 
 **MOBILIS** is Latin *mobilis* ("movable, flexible, changeable"), from the Nautilus
-motto *Mobilis in Mobile* — "moving within the moving element" (Captain Nemo's
+motto *Mobilis in Mobile* ("moving within the moving element", Captain Nemo's
 *Twenty Thousand Leagues Under the Seas*): a catalog whose tags and folders can be
-rearranged while the originals stay put. The companion idea is **"no one"** —
-Latin *nemo* / Greek **Outis** ("Nobody"), Odysseus's name to Polyphemus — the
-privacy rationale for a local app with no account, no cloud tenant and no identity
+rearranged while the originals stay put. The companion idea is **"no one"**. Latin *nemo* and Greek **Outis** ("Nobody"),
+Odysseus's name to Polyphemus, express the privacy rationale for a local app with no account, no cloud tenant and no identity
 on a network. Hence the plain subtitle **"a local art archive"**: the name does not
 say what the app does, so the subtitle does.
 
@@ -70,26 +69,26 @@ say what the app does, so the subtitle does.
 - Media is stored on disk in a folder tree you control, by default:
   `archive/<series>/<artist>/<filename>`
 - Metadata (tags, notes, ratings, collections, wiki pages, file locations) lives in
-  `data/archive.json` — or an optional SQLite database `data/archive.db`
+  `data/archive.json` or an optional SQLite database `data/archive.db`
   (Settings → Storage backend; bundled, no extra setup).
 - Caches and safety data also live under `data/`: thumbnails (`data/thumbs`),
   duplicate fingerprints (`data/phash`) and automatic backups (`data/backups`).
 - Settings live in `config.json`.
 - Nothing is uploaded from your archive. The exceptions are the optional **Link**
   import (fetches a public post/image) and the optional SauceNAO reverse-image
-  search — both ask for confirmation before anything leaves your PC. The optional
+  search. Both ask for confirmation before anything leaves your PC. The optional
   **URL** import (gallery-dl / yt-dlp) downloads media from a URL you provide.
 
 ## Adding media
 
 All import paths live in the native window:
 
-1. **Add media** — drag & drop images/videos from your desktop, or pick files.
-2. **Folder** — scan a folder on this PC (including subfolders). Subfolder names are
+1. **Add media**. Drag and drop images/videos from your desktop, or pick files.
+2. **Folder**. Scan a folder on this PC (including subfolders). Subfolder names are
    used to infer series and artist. Choose *Move* to clear the source files.
-3. **Link** — import from a Twitter/X post or a direct image URL (see below).
-4. **URL** — import from a URL using an external downloader (**gallery-dl** or
-   **yt-dlp**, if installed); this downloads media from the internet.
+3. **Link**. Import from a Twitter/X post or a direct image URL (see below).
+4. **URL**. Import from a URL using an external downloader (**gallery-dl** or
+   **yt-dlp**, if installed). This downloads media from the internet.
 5. Exact duplicates are detected by SHA-256 hash and skipped by default.
 
 ## Importing from a link
@@ -100,7 +99,7 @@ Use the **🔗 Link** button in the top bar:
    `fxtwitter.com`, `fixupx.com`, or a `pbs.twimg.com` image URL) and click **Fetch**.
 2. The app shows every image/video in the post at full resolution, plus the detected
    handle. Uncheck anything you don't want.
-3. Fill in series, character tags, rating, notes, etc. — the artist field is prefilled
+3. Fill in series, character tags, rating, notes, etc. The artist field is prefilled
    with the handle, and the source link is kept automatically.
 4. Click **Import**. Files are saved under the configured archive folder, laid out by
    the folder template (by default `<archive>/<series>/<artist>/<filename>`).
@@ -139,20 +138,20 @@ is in the archive (or in a wiki page), it is suggested everywhere:
   typeahead list with the category and item count. Arrow keys + Enter or click to pick.
   Picking a character inserts `character:name`, a series inserts `series:name`, etc.
 - **Series** and **Artist** fields offer the names already known to the archive.
-- Wiki **aliases** are suggested too — typing `usagi` can complete `sailor_moon` if
+- Wiki **aliases** are suggested too. For example, typing `usagi` can complete `sailor_moon` if
   you added `usagi` as an alias on that character's wiki page.
 - The main search box autocompletes the same pool, including aliases.
 
 ### Wiki pages
 
 The **📖 Wiki** section is a Danbooru-style tag encyclopedia. Each entry has a canonical
-name, a type — artist, copyright (shown as Series in the UI), character or general —
+name, a type (artist, copyright (shown as Series in the UI), character or general),
 other names/handles (aliases), profile or reference links, notes, and a gallery of
 everything in the archive tagged with it. Aliases work as search terms: `char:usagi`
 finds items tagged `sailor_moon` if `usagi` is listed as an alias.
 
 Wiki pages are **created automatically** when you import an artist, series or tag from
-link/source metadata. New entries start as stubs — open one from the sidebar 📖 icon,
+link/source metadata. New entries start as stubs. Open one from the sidebar 📖 icon,
 from **Media details → Artist**, or from the Wiki index, then fill in the details.
 Renaming a wiki entry updates the matching artist/series/tags on every item.
 
@@ -183,7 +182,7 @@ as you type.
 
 - Image thumbnails are generated automatically by the app right after import (or on
   first use) and cached in `data/thumbs`. Formats the app can't decode (e.g. WebP,
-  AVIF) get no thumbnail — the grid then falls back to the original file.
+  AVIF) get no thumbnail. The grid then falls back to the original file.
 - Videos get thumbnails too **when ffmpeg is on your PATH**. The app detects ffmpeg
   and extracts a frame right after import. Without ffmpeg, videos keep a placeholder
   icon in the grid; motion/audio playback opens in your OS player.
@@ -193,9 +192,9 @@ as you type.
 
 Open **⧉ Duplicates** in the sidebar to find:
 
-- **Exact duplicates** — identical files, matched by SHA-256 hash.
-- **Near duplicates** — visually similar images (re-encodes, resizes, small crops),
-  matched with a 64-bit perceptual dHash fingerprint computed by the app;
+- **Exact duplicates**. The app matches identical files by SHA-256 hash.
+- **Near duplicates**. The app matches visually similar images, such as re-encodes,
+  resizes and small crops, using a 64-bit perceptual dHash fingerprint.
   images within 8 bits of Hamming distance are grouped together.
 
 **Fingerprint missing images** scans items that don't have a fingerprint yet. Import-time
@@ -213,7 +212,7 @@ results show similarity, source site, title, artist and character with links bac
 
 ## Storage, backups & exports
 
-- **Automatic backups** — on every save a JSON snapshot is written to `data/backups`
+- **Automatic backups**. Every save writes a JSON snapshot to `data/backups`
   (at most one per hour, newest 20 kept). This works with either storage backend.
 - **Settings → ⬇ Download backup** grabs the current archive immediately;
   **⬇ Export JSON / Export CSV** and **⬆ Import metadata** live there too.
@@ -224,9 +223,9 @@ results show similarity, source site, title, artist and character with links bac
 
 - **Collections** (pools) with per-item membership
 - **Content ratings** with filters, plus star ratings and favorites
-- **Bulk mode** — select many items to add/remove tags, set ratings, add to collections, delete entries
-- **Reorganize** — after changing the folder template, move all files to the new layout
-- **Show in folder** — open the actual file in Windows Explorer
+- **Bulk mode**. Select many items to add/remove tags, set ratings, add to collections, delete entries
+- **Reorganize**. After changing the folder template, move all files to the new layout
+- **Show in folder**. Open the actual file in Windows Explorer
 - Wiki pages for artists, series, characters and general tags, with aliases and galleries
 - Grid and list views, sorting, search, keyboard-friendly autocomplete
 - Cached thumbnails for images, and for videos when ffmpeg is available
@@ -239,12 +238,12 @@ results show similarity, source site, title, artist and character with links bac
 In **Settings** you can change:
 
 - Archive folder (relative to the app, or an absolute path like `D:\Fanart`)
-- Folder layout template — tokens: `{fandom}`, `{artist}`, `{title}`, `{tag}`,
+- Folder layout template. Available tokens include `{fandom}`, `{artist}`, `{title}`, `{tag}`,
   `{tags}`, `{name}`, `{ext}`, `{filename}`, `{year}`, `{month}`, `{day}`, `{date}`,
   `{type}`, `{contentRating}` (`{id}` is available for file renames only)
 - Default series / artist / content rating
 - Duplicate handling (skip or keep both)
-- Storage backend — JSON file or SQLite database (bundled)
+- Storage backend. Choose a JSON file or the bundled SQLite database
 - SauceNAO API key (optional, for "Find source")
 
 ## Data safety
