@@ -35,16 +35,16 @@ authenticated multi-user server, or an exposed dashboard are out of scope.
 
 The relevant attack surface is the data and content the app ingests locally:
 
-- **Untrusted imported media and metadata** — image/video files added to the
+- **Untrusted imported media and metadata** include image and video files added to the
   archive, backup/export files imported back in, and their tags, titles, notes
   and other metadata (i.e. parsing malformed or hostile files).
-- **The archive's stored paths** — `item.path`, `sourcePath` and other stored
+- **The archive's stored paths** include `item.path`, `sourcePath` and other stored
   paths must be resolved safely under the archive root and never trusted as
   absolute paths or as paths outside that root.
-- **Outbound requests the app makes** — the optional **Link** and **URL** import
+- **Outbound requests** include the optional **Link** and **URL** imports
   (fetching a public post/image or a URL you provide) and SauceNAO reverse-image
-  search ("Find source"). These are requests *from* MOBILIS to third parties,
-  not a service MOBILIS exposes.
+  search ("Find source"). MOBILIS sends these requests to third parties and exposes
+  no service for them.
 
 In scope: vulnerabilities in MOBILIS itself, its handling of the untrusted
 content and stored paths above, its outbound request handling, its on-disk data
