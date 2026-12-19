@@ -38,9 +38,8 @@ The relevant attack surface is the data and content the app ingests locally:
 - **Untrusted imported media and metadata** include image and video files added to the
   archive, backup/export files imported back in, and their tags, titles, notes
   and other metadata (i.e. parsing malformed or hostile files).
-- **The archive's stored paths** include `item.path`, `sourcePath` and other stored
-  paths must be resolved safely under the archive root and never trusted as
-  absolute paths or as paths outside that root.
+- **Stored archive paths** such as `item.path` and `sourcePath` must resolve safely
+  under the archive root. Never trust absolute paths or paths outside that root.
 - **Outbound requests** include the optional **Link** and **URL** imports
   (fetching a public post/image or a URL you provide) and SauceNAO reverse-image
   search ("Find source"). MOBILIS sends these requests to third parties and exposes

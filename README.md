@@ -195,7 +195,7 @@ Open **⧉ Duplicates** in the sidebar to find:
 - **Exact duplicates**. The app matches identical files by SHA-256 hash.
 - **Near duplicates**. The app matches visually similar images, such as re-encodes,
   resizes and small crops, using a 64-bit perceptual dHash fingerprint.
-  images within 8 bits of Hamming distance are grouped together.
+  The app groups images within 8 bits of Hamming distance.
 
 **Fingerprint missing images** scans items that don't have a fingerprint yet. Import-time
 duplicate handling (skip or keep both) is in Settings.
