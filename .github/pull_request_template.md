@@ -5,7 +5,7 @@
 ## Verification
 
 - MOBILIS version / commit tested:
-- Mode tested: desktop / `--server` / both
+- Mode tested: desktop
 - Steps taken:
 - Expected:
 - Actual:
@@ -23,3 +23,11 @@
 - [ ] No secrets, personal `config.json` / `data/` / `archive/` content or generated files committed
 - [ ] `README.md` / `CHANGELOG.md` updated if the change is user-facing
 - [ ] For security fixes: reported/coordinated privately per `SECURITY.md`
+
+## Risks and recovery
+
+[Describe relevant risks and how to undo the change, if needed.]
+
+## Related work
+
+[Link related issues or decisions when appropriate.]

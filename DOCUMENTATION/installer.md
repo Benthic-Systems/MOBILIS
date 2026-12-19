@@ -22,7 +22,7 @@ Both run the same `mobilis.exe` and use the same data layout.
 
 1. Download `MOBILIS-setup-<version>.exe` from the
    [Releases page](https://github.com/redivonaut/MOBILIS/releases).
-2. Double-click it. No administrator prompt appears — the app installs for the
+2. Double-click it. No administrator prompt appears. The app installs for the
    current user only.
 3. Optionally accept the desktop shortcut, then finish the wizard. MOBILIS can
    be launched immediately from the final page.
@@ -65,7 +65,7 @@ ZIP instead, extract the new version over the same folder.
 
 Use **Settings → Apps → Installed apps → MOBILIS → Uninstall**, or the Start
 Menu entry. This removes `mobilis.exe`, the shortcuts and the Uninstall entry.
-It does **not** delete `config.json`, `data\` or `archive\` — your archive
+It does **not** delete `config.json`, `data\` or `archive\`. Your archive
 stays on disk. To remove everything, delete the install folder yourself after
 copying out anything you want to keep.
 
@@ -94,7 +94,7 @@ download as from an "unknown publisher".
   "unknown publisher".
 
 **A fresh certificate still warns.** SmartScreen reputation belongs to the
-certificate and grows with the number of signed downloads Windows has seen — it
+certificate and grows with the number of signed downloads Windows has seen. It
 is not an instant consequence of having a valid signature. A newly issued
 certificate, even an EV one, will keep showing *"Windows protected your PC"*
 until reputation builds; an EV certificate typically shortens that period, an
@@ -113,22 +113,22 @@ Stable releases are promoted only after at least one release candidate. The
 `Release` workflow builds and publishes the artifacts when a `v*` tag is
 pushed; it never creates the tag itself.
 
-1. **Version** — bump `[package].version` in `Cargo.toml` to the full version
+1. **Version**. Bump `[package].version` in `Cargo.toml` to the full version
    including the suffix, e.g. `2.0.0-rc.1`. Do not strip `-rc.1` anywhere;
    it flows into `AppVersion`, `MOBILIS-setup-2.0.0-rc.1.exe` and
    `mobilis-2.0.0-rc.1-portable.zip`. (The parent/maintainer owns this edit.)
-2. **Changelog** — add the matching `## [2.0.0-rc.1]` entry to `CHANGELOG.md`.
+2. **Changelog**. Add the matching `## [2.0.0-rc.1]` entry to `CHANGELOG.md`.
 3. **Commit and push** those changes to `main`.
-4. **Tag on main** — `git tag v2.0.0-rc.1` (the tag must be exactly `v` plus the
+4. **Tag on main**. Run `git tag v2.0.0-rc.1` (the tag must be exactly `v` plus the
    Cargo version), then `git push origin v2.0.0-rc.1`.
-5. **Workflow** — builds `mobilis.exe`, the portable ZIP, the Inno installer
+5. **Workflow**. It builds `mobilis.exe`, the portable ZIP, the Inno installer
    (Inno Setup 6 installed via `choco install innosetup -y`), and
    `SHA256SUMS.txt`, then uploads all four to the GitHub Release. `rc` tags are
    published with `prerelease: true`, so they are not "latest".
-6. **Release notes** — replace/adjust the generated notes with the relevant
+6. **Release notes**. Replace or adjust the generated notes with the relevant
    `CHANGELOG.md` entry; state clearly that it is a release candidate and ask
    for testing.
-7. **Verify** — download each artifact, check it against `SHA256SUMS.txt`, and
+7. **Verify**. Download each artifact, check it against `SHA256SUMS.txt`, and
    smoke-test the installer (per-user path, Start Menu shortcut, launch) and
    the portable ZIP on a clean Windows user account if possible. Do not tag a
    stable version until the rc has been exercised.
@@ -151,12 +151,12 @@ the version string changes.
 
 Signing is wired into `.github/workflows/release.yml` as an optional step. It
 turns on by itself as soon as both repository secrets are set, and changes
-nothing when they are absent — the signing steps are simply skipped and the
+nothing when they are absent. The signing steps are skipped and the
 build stays green:
 
-- `WINDOWS_SIGNING_PFX_BASE64` — the base64 text of the code-signing `.pfx`
+- `WINDOWS_SIGNING_PFX_BASE64` contains the base64 text of the code-signing `.pfx`
   (including its private key).
-- `WINDOWS_SIGNING_PFX_PASSWORD` — the password for that `.pfx`.
+- `WINDOWS_SIGNING_PFX_PASSWORD` contains the password for that `.pfx`.
 
 Produce the base64 value from a PFX on the machine that holds it, then paste it
 into the secret (do not commit it; keep it on one line):
@@ -177,13 +177,13 @@ signtool sign /f <pfx> /p <password> /fd SHA256 /tr http://timestamp.digicert.co
 
 The RFC 3161 timestamp server is `http://timestamp.digicert.com`; the timestamp
 keeps the signature valid after the certificate expires. DigiCert is an example
-here — any reachable RFC 3161 timestamp authority works.
+here. Any reachable RFC 3161 timestamp authority works.
 
 **Certificate choice:** an **EV** code-signing certificate gives the fastest
 SmartScreen reputation build-up (and is stored on hardware); an **OV**
 certificate is cheaper but reputation accumulates more slowly. Either way, a
 brand-new certificate still triggers *"Windows protected your PC"* until enough
-signed downloads have been seen by Windows — signing is not an instant
+signed downloads have been seen by Windows. Signing is not an instant
 exemption. Verify the publisher name and signature in **Properties → Digital
 Signatures**, and check `SHA256SUMS.txt`, regardless.
 

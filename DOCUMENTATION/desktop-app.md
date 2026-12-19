@@ -77,8 +77,8 @@ or the archive revision change, not on every frame.
 - Keys and aliases: `artist` / `artisttag`; `series` / `copyright` / `fandom` /
   `copy`; `char` / `character` (tag-category based); `tag` / `general` / `tags`;
   `rating` / `contentrating` with `s|safe`, `q|suggestive`, `e|explicit`;
-  `fav` / `favorite` with `yes|true|1` (any other value asserts *not* favorite —
-  `-fav:no` therefore means "favorites"); `collection` / `pool` (collection id
+  `fav` / `favorite` with `yes|true|1` (any other value asserts *not* favorite, so
+  `-fav:no` means "favorites"); `collection` / `pool` (collection id
   or lowercased name); `source` / `src` / `handle` (substring of URL/handle/
   author); `type` (exact kind or substring of the MIME type); `after` / `since`
   and `before` / `until` (dates `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`,
@@ -108,8 +108,8 @@ Sorting is stable.
 `,`, trim, drop empties), then writes the whole archive:
 
 1. A rolling JSON snapshot is written to
-   `data/backups/archive-YYYYMMDD-HHMMSS.json` — at most **one per hour**,
-   **newest 20 kept**, best-effort so a backup failure never blocks a save.
+   `data/backups/archive-YYYYMMDD-HHMMSS.json`. The app writes at most **one per hour**
+   and keeps the **newest 20**. A backup failure never blocks a save.
    This happens with either storage backend.
 2. With the SQLite backend the whole archive is written in one transaction.
    With the JSON backend `data/archive.json` is written to a temporary file
@@ -117,7 +117,7 @@ Sorting is stable.
 
 Settings are saved separately with **Save settings** in the Settings window.
 The status line shows `Saved N items` or `Could not save archive: …`. Save only
-writes metadata — it never moves, deletes or rewrites media files.
+writes metadata. It never moves, deletes or rewrites media files.
 
 **Rescan** reloads the config and archive, prunes cached textures for ids that
 are gone, clears the selection if it disappeared, and reports
@@ -136,9 +136,9 @@ A missing or undecodable file shows a **No thumbnail** placeholder with the
 short id.
 
 If you delete `data/thumbs`, the cached thumbnails are gone. Rescan does **not**
-rebuild them for items already in the archive — they come back only for newly
+rebuild them for items already in the archive. Thumbnails return only for newly
 imported items. To restore an existing image's thumbnail, re-import the media
-(note that duplicate handling may skip an exact re-import — Unverified). For a
+(duplicate handling may skip an exact re-import. This is unverified). For a
 video, requesting its preview can extract a fresh frame (Unverified).
 
 ## Data safety
@@ -148,23 +148,23 @@ video, requesting its preview can extract a fresh frame (Unverified).
   archive would be last-writer-wins.
 - Bulk delete removes metadata records only; files on disk are always kept.
   Save and Rescan never touch media files.
-- Unsaved detail edits are lost on Rescan or when the window closes — press
+- Unsaved detail edits are lost on Rescan or when the window closes. Press
   **Save** to keep them. Every Save first writes a rolling backup into
   `data/backups` (hourly gap, newest 20 kept).
 
 ## Other windows
 
-- **Add media** — drag files or folders in, or scan a folder. Set metadata
+- **Add media**. Drag files or folders in, or scan a folder. Set metadata
   defaults before files are copied into the archive; originals stay put.
   Image thumbnails are generated during import.
-- **Link** — paste a Twitter/X (or other) URL to fetch a preview, pick media
+- **Link**. Paste a Twitter/X or other URL to fetch a preview, pick media
   and fill metadata before importing.
-- **URL** — download from a gallery/video URL with `gallery-dl` or `yt-dlp` if
+- **URL**. Download from a gallery or video URL with `gallery-dl` or `yt-dlp` if
   they are on `PATH`.
-- **Files** — reorganize and bulk-rename archived files.
-- **Duplicates** — exact and near-duplicate groups; click a name to select the
+- **Files**. Reorganize and rename archived files in bulk.
+- **Duplicates**. View exact and near-duplicate groups. Click a name to select the
   item.
-- **Settings** — archive root, path template, metadata defaults, duplicate
+- **Settings**. Set the archive root, path template, metadata defaults, duplicate
   handling, storage backend, SauceNAO key, and backup/export/import tools
   (rolling backup list with restore, Export JSON/CSV, Import metadata).
   Changing the storage backend migrates the whole archive on Save and requires
@@ -199,11 +199,11 @@ The hot paths are cached:
 
 ## Still to do
 
-- [ ] **In-app video playback** — videos currently show a still frame; motion
+- [ ] **In-app video playback**. Videos currently show a still frame. Motion
       and audio play in the OS player via **Open**.
-- [ ] **Suggestion and tag-editor UI polish** — search and tag suggestions
+- [ ] **Suggestion and tag-editor UI polish**. Search and tag suggestions
       work, but their presentation and interaction could be improved
       (Unverified whether this is planned).
-- [ ] **Perceptual hashes for newly imported items** — imports currently keep
+- [ ] **Perceptual hashes for newly imported items**. Imports currently keep
       no phash, so near-duplicate grouping may not cover them (Unverified
       after the current refactor).

@@ -3,8 +3,8 @@
 This folder holds the inputs for the two Windows artifacts produced by the
 tag-driven `Release` workflow:
 
-- `mobilis.iss` — Inno Setup 6 script for the per-user installer.
-- `PORTABLE-README.txt` — note shipped inside the portable ZIP.
+- `mobilis.iss` contains the Inno Setup 6 script for the per-user installer.
+- `PORTABLE-README.txt` is the note shipped inside the portable ZIP.
 
 The version is **never** hardcoded here. It comes from `[package].version` in
 `Cargo.toml` and is passed in full, including any pre-release suffix (for
@@ -17,9 +17,9 @@ MOBILIS resolves its app root by walking up from the executable looking for
 `config.json` (`src/paths.rs`) and writes `config.json`, `data\` and `archive\`
 next to that root. A `Program Files` install would break that model, so:
 
-- `PrivilegesRequired=lowest` — per-user install, no admin/UAC prompt.
-- `DefaultDirName={localappdata}\Programs\MOBILIS` — `%LOCALAPPDATA%\Programs\MOBILIS`.
-- Stable `AppId` GUID — upgrades install over the same directory.
+- `PrivilegesRequired=lowest` installs for the current user without an administrator prompt.
+- `DefaultDirName={localappdata}\Programs\MOBILIS` resolves to `%LOCALAPPDATA%\Programs\MOBILIS`.
+- The stable `AppId` GUID makes upgrades install over the same directory.
 - Start Menu shortcut, plus an optional desktop shortcut (`desktopicon` task).
 - Post-install "Launch MOBILIS" run entry.
 - `Compression=lzma2`, `SolidCompression=yes`, `WizardStyle=modern`.
@@ -82,9 +82,9 @@ The `Release` workflow signs automatically once both repository secrets are
 set; while they are absent the signing steps are skipped and the output is the
 same unsigned build as before:
 
-- `WINDOWS_SIGNING_PFX_BASE64` — base64 text of the code-signing `.pfx`
+- `WINDOWS_SIGNING_PFX_BASE64` contains the base64 text of the code-signing `.pfx`
   (private key included).
-- `WINDOWS_SIGNING_PFX_PASSWORD` — password for that `.pfx`.
+- `WINDOWS_SIGNING_PFX_PASSWORD` contains the password for that `.pfx`.
 
 Create the base64 value from a PFX with PowerShell, then paste it into the
 secret (one line, never committed):
@@ -105,7 +105,7 @@ signtool sign /f <pfx> /p <password> /fd SHA256 /tr http://timestamp.digicert.co
 
 An **EV** certificate builds SmartScreen reputation faster than an **OV**
 certificate, but a fresh certificate of either kind still shows *"Windows
-protected your PC"* until reputation accumulates — signing is not an instant
+protected your PC"* until reputation accumulates. Signing is not an instant
 pass. Always verify the publisher under **Properties → Digital Signatures** and
 the hashes in `SHA256SUMS.txt`.
 

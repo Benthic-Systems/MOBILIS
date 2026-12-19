@@ -8,7 +8,7 @@ Only new files live here; nothing outside `assets/branding/fonts/` was changed.
 
 ## Sources and versions
 
-### Inter — UI family
+### Inter (UI family)
 
 - **Version 4.001** (upstream release tag **v4.1**).
 - Downloaded from the official release asset
@@ -19,7 +19,7 @@ Only new files live here; nothing outside `assets/branding/fonts/` was changed.
 - Google Fonts mirror (variable font only, so not used here):
   <https://github.com/google/fonts/tree/main/ofl/inter>
 
-### Fraunces — display family
+### Fraunces (display family)
 
 - **Version 1.003** (per the font `name` table; hinted with ttfautohint
   v1.8.4.16-eb64).
@@ -45,8 +45,8 @@ Only new files live here; nothing outside `assets/branding/fonts/` was changed.
 | `Inter-Bold.ttf` | 420,428 | Inter / Bold | UI strong (700) |
 | `Fraunces-Regular.ttf` | 92,140 | Fraunces 144pt / Regular | Display/wordmark (400) |
 | `Fraunces-SemiBold.ttf` | 93,808 | Fraunces 144pt SemiBold / Regular | Display heading (600) |
-| `Inter-OFL.txt` | 4,380 | — | Inter license text |
-| `Fraunces-OFL.txt` | 4,391 | — | Fraunces license text |
+| `Inter-OFL.txt` | 4,380 | Not applicable | Inter license text |
+| `Fraunces-OFL.txt` | 4,391 | Not applicable | Fraunces license text |
 
 Total font bytes: **1,855,060** (~1.8 MB, well under the ~20 MB budget).
 
