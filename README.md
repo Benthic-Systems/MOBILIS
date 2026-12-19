@@ -1,3 +1,5 @@
+# MOBILIS
+
 <div align="center">
 
 ![MOBILIS — a local art archive](assets/branding/banner.svg)
@@ -14,7 +16,13 @@
 A private, local, tag-first app for archiving fan art on your HDD. Inspired by
 Danbooru's metadata model, but single-user, offline, and with real folder organization.
 
-## Run it
+## Status
+
+Native Windows application. A fresh checkout needs a local build to produce `mobilis.exe`.
+
+<a name="run-it"></a>
+
+## Getting started
 
 MOBILIS is native-only: a single self-contained binary with no browser, no port
 and no server. A fresh clone has **no** `mobilis.exe` at the app root — the root
@@ -256,6 +264,12 @@ the display font is **Fraunces**; both are under the SIL Open Font License, with
 license text in [Inter-OFL.txt](assets/branding/fonts/Inter-OFL.txt) and
 [Fraunces-OFL.txt](assets/branding/fonts/Fraunces-OFL.txt). The app icon is in
 `assets/branding/icon/`.
+
+## Documentation
+
+- [Documentation](DOCUMENTATION/)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 
